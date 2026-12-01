@@ -1246,8 +1246,9 @@ function OverviewTab({ transactions, month, budgets, categories, hideAmounts, vi
       {/* Trên bản web: "auto-rows-fr" ép TẤT CẢ các hàng KPI cao bằng nhau (hàng nào có nội
           dung dài nhất — VD hàng có "breakdown" của "Tổng thu nhập tháng" — sẽ quyết định
           chiều cao chung cho mọi hàng), nhìn cân xứng hơn. Trên "app" (mobile) GIỮ NGUYÊN như
-          cũ — mỗi thẻ 1 hàng riêng (grid-cols-1) nên không cần và không áp dụng auto-rows-fr. */}
-      <div className={`grid gap-3 items-stretch ${mobile ? "grid-cols-1" : "grid-cols-3 auto-rows-fr"}`}>
+          cũ — mỗi thẻ 1 hàng riêng (grid-cols-1) nên không cần và không áp dụng auto-rows-fr.
+          8 thẻ KPI (6 thẻ gốc + 2 thẻ thẻ tín dụng) xếp thành 2 hàng x 4 cột trên web. */}
+      <div className={`grid gap-3 items-stretch ${mobile ? "grid-cols-1" : "grid-cols-4 auto-rows-fr"}`}>
         <KpiCard
           icon={TrendingUp}
           label="Tổng thu nhập tháng"
@@ -1279,14 +1280,12 @@ function OverviewTab({ transactions, month, budgets, categories, hideAmounts, vi
               value={mfmt(creditStatus.current.used, hideAmounts)}
               accent={T.rust}
             />
-            {creditStatus.current.limit != null && (
-              <KpiCard
-                icon={CreditCard}
-                label="Hạn mức thẻ còn lại"
-                value={mfmt(creditStatus.current.available, hideAmounts)}
-                accent={creditStatus.current.available < 0 ? T.rust : T.sage}
-              />
-            )}
+            <KpiCard
+              icon={CreditCard}
+              label="Hạn mức thẻ còn lại"
+              value={mfmt(creditStatus.current.limit != null ? creditStatus.current.available : 0, hideAmounts)}
+              accent={creditStatus.current.limit != null && creditStatus.current.available < 0 ? T.rust : T.sage}
+            />
           </>
         )}
       </div>
