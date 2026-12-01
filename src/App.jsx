@@ -575,6 +575,10 @@ function CreditCardOverviewCard({ transactions, settings, onSave, hideAmounts, m
   const closeDays = daysFromToday(current.closingDate);
   const dueDays = daysFromToday(lastClosed.dueDate);
   const fieldStyle = { borderColor: T.border, color: T.ink, background: T.card };
+  // "Hạn mức" là số tiền -> hiển thị có dấu phân cách phần nghìn trong lúc gõ (giống các ô nhập
+  // số tiền khác trong app), vẫn lưu dưới dạng chuỗi chỉ gồm chữ số (digitsOnly) ở state.
+  const formatAmount = (raw) => (raw ? Number(raw).toLocaleString("vi-VN") : "");
+  const digitsOnly = (v) => v.replace(/\D/g, "");
 
   return (
     <div className="rounded-2xl bg-white p-4">
@@ -593,9 +597,9 @@ function CreditCardOverviewCard({ transactions, settings, onSave, hideAmounts, m
           <div className={`grid gap-3 ${mobile ? "grid-cols-1" : "grid-cols-3"}`}>
             <div>
               <label className="text-xs mb-1 block" style={{ color: T.muted }}>Hạn mức (để trống = không giới hạn)</label>
-              <input type="number" inputMode="numeric" min={0} value={draft.limit}
-                onChange={(e) => setDraft((d) => ({ ...d, limit: e.target.value }))}
-                placeholder="VD: 20000000" className="w-full rounded-lg border px-3 py-2 text-sm focus:outline-none" style={fieldStyle} />
+              <input type="text" inputMode="numeric" value={formatAmount(draft.limit)}
+                onChange={(e) => setDraft((d) => ({ ...d, limit: digitsOnly(e.target.value) }))}
+                placeholder="VD: 20.000.000" className="w-full rounded-lg border px-3 py-2 text-sm focus:outline-none" style={fieldStyle} />
             </div>
             <div>
               <label className="text-xs mb-1 block" style={{ color: T.muted }}>Ngày chốt sao kê (1-31)</label>
@@ -1172,6 +1176,13 @@ function OverviewTab({ transactions, month, budgets, categories, hideAmounts, vi
   // SAU (mới): dùng thẳng số "Chưa phân bổ" LŨY KẾ được App tính sẵn và truyền xuống —
   // xem computeCumulativeUnallocated ở đầu file để biết công thức đầy đủ.
   const unallocatedBudget = cumulativeUnallocated;
+  // Trạng thái thẻ tín dụng (kỳ sao kê hiện tại) để hiển thị ở 2 ô KPI riêng: "Đã chi" và "Hạn
+  // mức còn lại" — tính theo mốc HÔM NAY (không theo tháng đang lọc "month" ở trên), khớp đúng
+  // với cách khối CreditCardOverviewCard bên dưới đang tính, để 2 nơi luôn ra cùng một con số.
+  const creditStatus = useMemo(
+    () => (creditCardSettings ? getCreditCardStatus(transactions, creditCardSettings, todayISO()) : null),
+    [transactions, creditCardSettings]
+  );
   const budgetColWidth = 100; // độ rộng ước lượng cho 1 danh mục (2 cột Hạn mức/Đã chi + nhãn)
   const budgetChartWidth = Math.max(budgetVsActual.length * budgetColWidth, budgetColWidth * 5);
 
@@ -1258,6 +1269,24 @@ function OverviewTab({ transactions, month, budgets, categories, hideAmounts, vi
           <>
             <KpiCard icon={Banknote} label="Tiền mặt hiện có" value={mfmt(walletBalances.cash, hideAmounts)} accent={walletBalances.cash < 0 ? T.rust : T.olive} />
             <KpiCard icon={Landmark} label="Tiền trong tài khoản" value={mfmt(walletBalances.bank, hideAmounts)} accent={walletBalances.bank < 0 ? T.rust : T.green} />
+          </>
+        )}
+        {creditStatus && (
+          <>
+            <KpiCard
+              icon={CreditCard}
+              label="Đã chi thẻ tín dụng (kỳ hiện tại)"
+              value={mfmt(creditStatus.current.used, hideAmounts)}
+              accent={T.rust}
+            />
+            {creditStatus.current.limit != null && (
+              <KpiCard
+                icon={CreditCard}
+                label="Hạn mức thẻ còn lại"
+                value={mfmt(creditStatus.current.available, hideAmounts)}
+                accent={creditStatus.current.available < 0 ? T.rust : T.sage}
+              />
+            )}
           </>
         )}
       </div>
