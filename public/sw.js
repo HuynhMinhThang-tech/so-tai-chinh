@@ -1,5 +1,5 @@
 // Bump this whenever you ship a new build so old caches get cleared out.
-const CACHE_VERSION = "so-tai-chinh-v1";
+const CACHE_VERSION = "so-tai-chinh-v2";
 const APP_SHELL = ["/", "/index.html", "/manifest.json", "/icon-192.png", "/icon-512.png"];
 
 self.addEventListener("install", (event) => {

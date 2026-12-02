@@ -172,12 +172,25 @@ function nextMonthOf(ym) {
 }
 
 // ============================================================
-// THẺ TÍN DỤNG — kỳ sao kê xoay vòng (KHÔNG cộng dồn vĩnh viễn như ví tiền mặt/tài khoản)
+// THẺ TÍN DỤNG — SỔ CÁI riêng (fin_credit_card_ledger) + dư nợ LŨY KẾ THẬT
 // ------------------------------------------------------------
-// Khác với tiền mặt/tài khoản (số dư lũy kế mãi mãi), hạn mức thẻ tín dụng được coi là RESET
-// MỖI KỲ SAO KÊ — vì người dùng luôn trả hết nợ kỳ trước ở NGOÀI app (không có cơ chế "thanh
-// toán thẻ" trong app này), nên app chỉ cần biết "đã dùng bao nhiêu trong ĐÚNG kỳ đang xét".
-// Một "kỳ" chạy từ (ngày sau ngày chốt kỳ trước) đến (ngày chốt kỳ này).
+// Bản cũ coi hạn mức là "reset mỗi kỳ sao kê", giả định ngầm người dùng luôn trả hết nợ kỳ
+// trước ở NGOÀI app. Bản này bỏ giả định đó: thẻ tín dụng có SỔ CÁI riêng, gồm 3 loại bản ghi
+// người dùng tự nhập (độc lập hoàn toàn với ngân sách YNAB — xem khối "CƠ CHẾ CHƯA PHÂN BỔ"
+// bên dưới, không đụng gì tới nó):
+//   - "payment"    (Trả nợ)    : rút tiền THẬT từ ví cash/bank để trả cho thẻ — GIẢM dư nợ.
+//   - "cashback"   (Hoàn tiền) : ngân hàng hoàn lại 1 khoản (nhập tay, không cố định %) — GIẢM
+//                                dư nợ, KHÔNG cộng tiền vào ví (không phải tiền mặt về túi).
+//   - "adjustment" (Điều chỉnh): gõ tay +/- để đối soát cho khớp với số dư nợ thật trên app
+//                                ngân hàng (phí, lãi, làm tròn mà app không tự tính được).
+// "Dư nợ hiện tại" (tổng, LŨY KẾ, không còn reset về 0 mỗi kỳ) =
+//     Tổng đã quẹt thẻ (mọi thời điểm) − Tổng đã trả nợ − Tổng hoàn tiền ± Tổng điều chỉnh
+// Nhờ vậy: hoàn tiền/trả nợ ở kỳ này sẽ tự động làm TĂNG "Hạn mức còn lại" ở các kỳ SAU luôn
+// (không bị "quên" khi sang kỳ mới), và giao dịch "quẹt thẻ" gốc (fin_transactions,
+// paymentMethod=credit) vẫn giữ nguyên không đổi — chỉ bổ sung sổ cái mới bên cạnh nó.
+// Khái niệm "kỳ sao kê" (closingDay/graceDays) vẫn giữ để tính "Dư nợ cuối kỳ" (phần đã chốt,
+// có hạn trả rõ ràng) tách riêng khỏi "Phát sinh kỳ này" (chưa tới hạn) — giống cách app ngân
+// hàng thật hiển thị.
 // ============================================================
 
 // Ngày chốt sao kê (đã CLAMP theo số ngày thực có của tháng đó, phòng khi closingDay > số ngày
@@ -198,38 +211,76 @@ function creditCycleForDate(dateISO, closingDay) {
   const cycleStart = localISODate(new Date(py, pm - 1, pd + 1));
   return { cycleStart, closingDate };
 }
-// Tổng hợp trạng thái thẻ tín dụng để hiển thị ở Tổng quan, tính theo mốc "today" (dạng ISO).
-// settings = { limit, closingDay, graceDays }. Trả về null nếu chưa có settings.
-function getCreditCardStatus(transactions, settings, today) {
+// Tổng tiền đã QUẸT THẺ (fin_transactions, type=expense, paymentMethod=credit) tính ĐẾN HẾT
+// ngày `today`, có thể loại trừ 1 giao dịch theo id (dùng khi đang SỬA chính giao dịch đó, để
+// không tự cộng trùng nó vào tổng khi kiểm tra hạn mức).
+function creditChargesUpTo(transactions, today, excludeId) {
+  return transactions
+    .filter((t) => t.id !== excludeId && t.paymentMethod === "credit" && t.type === "expense" && t.date <= today)
+    .reduce((s, t) => s + t.amount, 0);
+}
+// Hiệu ứng của SỔ CÁI thẻ tín dụng (fin_credit_card_ledger) tính đến hết ngày `today`:
+// "payment"/"cashback" luôn làm GIẢM dư nợ; "adjustment" mang dấu riêng do người dùng tự chọn
+// lúc nhập (dương = tăng dư nợ, âm = giảm dư nợ) nên cộng thẳng, không đảo dấu.
+function creditLedgerEffectUpTo(ledger, today) {
+  let reduce = 0;
+  let adjust = 0;
+  (ledger || []).forEach((e) => {
+    if (e.date > today) return;
+    if (e.type === "payment" || e.type === "cashback") reduce += e.amount;
+    else if (e.type === "adjustment") adjust += e.amount;
+  });
+  return { reduce, adjust };
+}
+// Dư nợ thẻ tín dụng LŨY KẾ THẬT (không reset theo kỳ sao kê) tính đến hết ngày `today`.
+function computeCreditDebt(transactions, ledger, today, excludeId) {
+  const charged = creditChargesUpTo(transactions, today, excludeId);
+  const { reduce, adjust } = creditLedgerEffectUpTo(ledger, today);
+  return charged - reduce + adjust;
+}
+
+// Tổng hợp trạng thái thẻ tín dụng để hiển thị ở tab "Thẻ tín dụng", tính theo mốc "today"
+// (dạng ISO). settings = { limit, closingDay, graceDays }. ledger = mảng fin_credit_card_ledger
+// đã map (xem mapCreditLedgerRow). Trả về null nếu chưa có settings.
+function getCreditCardStatus(transactions, settings, today, ledger) {
   if (!settings) return null;
   const { closingDay, graceDays, limit } = settings;
-  const sumInRange = (start, end) =>
-    transactions
-      .filter((t) => t.paymentMethod === "credit" && t.type === "expense" && t.date >= start && t.date <= end)
-      .reduce((s, t) => s + t.amount, 0);
   const cur = creditCycleForDate(today, closingDay);
-  const used = sumInRange(cur.cycleStart, today);
+  // "Phát sinh kỳ này" = đã quẹt thẻ trong đúng kỳ đang mở (chưa chốt sao kê, nên chưa có hạn trả).
+  const spendThisCycle = transactions
+    .filter((t) => t.paymentMethod === "credit" && t.type === "expense" && t.date >= cur.cycleStart && t.date <= today)
+    .reduce((s, t) => s + t.amount, 0);
+  // "Dư nợ hiện tại" = tổng dư nợ lũy kế thật (xem computeCreditDebt) — không reset mỗi kỳ, nên
+  // trả nợ/hoàn tiền ở kỳ này tự động "mang theo" sang các kỳ sau.
+  const totalDebt = computeCreditDebt(transactions, ledger, today, null);
+  // "Dư nợ cuối kỳ" (đã chốt, có hạn trả) = phần dư nợ KHÔNG thuộc kỳ đang mở — suy ra bằng
+  // cách lấy TỔNG dư nợ trừ đi phần vừa phát sinh trong kỳ đang mở, thay vì phải tự phân bổ
+  // từng khoản trả nợ/hoàn tiền cho đúng kỳ nào: cách này đơn giản và luôn cộng khớp tuyệt đối
+  // (cuối kỳ + phát sinh kỳ này = đúng bằng tổng).
+  const closedDebt = totalDebt - spendThisCycle;
   // Ngày cuối cùng của kỳ TRƯỚC kỳ hiện tại = ngay trước ngày bắt đầu kỳ hiện tại.
   const [cy, cm, cd] = cur.cycleStart.split("-").map(Number);
   const prevCloseEnd = localISODate(new Date(cy, cm - 1, cd - 1));
   const prevCycle = creditCycleForDate(prevCloseEnd, closingDay);
-  const lastClosedAmount = sumInRange(prevCycle.cycleStart, prevCloseEnd);
   const [dy, dm, dd] = prevCloseEnd.split("-").map(Number);
   const dueDate = localISODate(new Date(dy, dm - 1, dd + graceDays));
   return {
     current: {
       start: cur.cycleStart,
       closingDate: cur.closingDate,
-      used,
+      spendThisCycle,
       limit,
-      available: limit != null ? limit - used : null,
+      totalDebt,
+      // "Hạn mức còn lại" tính theo TỔNG dư nợ (không chỉ riêng kỳ này) — khớp đúng cách hạn
+      // mức khả dụng của thẻ tín dụng thật hoạt động ngoài đời.
+      available: limit != null ? limit - totalDebt : null,
     },
     lastClosed: {
       start: prevCycle.cycleStart,
       end: prevCloseEnd,
-      amount: lastClosedAmount,
+      amount: closedDebt,
       dueDate,
-      overdue: lastClosedAmount > 0 && today > dueDate,
+      overdue: closedDebt > 0 && today > dueDate,
     },
   };
 }
@@ -483,6 +534,20 @@ function mapTransactionRow(row) {
 function mapWalletTransferRow(row) {
   return { id: row.id, date: row.date, direction: row.direction, amount: Number(row.amount), note: row.note || "", createdAt: row.created_at };
 }
+// Sổ cái thẻ tín dụng (fin_credit_card_ledger) — xem khối comment "THẺ TÍN DỤNG" ở trên.
+// type: "payment" (trả nợ, luôn dương) | "cashback" (hoàn tiền, luôn dương) |
+// "adjustment" (điều chỉnh, có thể âm/dương). wallet chỉ có giá trị khi type === "payment".
+function mapCreditLedgerRow(row) {
+  return {
+    id: row.id,
+    type: row.type,
+    date: row.date,
+    amount: Number(row.amount),
+    wallet: row.wallet || null,
+    note: row.note || "",
+    createdAt: row.created_at,
+  };
+}
 function mapBudgetTransferRow(row) {
   return {
     id: row.id,
@@ -543,121 +608,6 @@ function daysFromToday(dateISO) {
   const [y1, m1, d1] = today.split("-").map(Number);
   const [y2, m2, d2] = dateISO.split("-").map(Number);
   return Math.round((new Date(y2, m2 - 1, d2) - new Date(y1, m1 - 1, d1)) / 86400000);
-}
-
-// Khối "Thẻ tín dụng" ở Tổng quan — tách RIÊNG khỏi lưới KpiCard (không ép vào khuôn props đơn
-// giản của KpiCard) vì cần hiển thị nhiều hơn: kỳ đang mở + kỳ vừa chốt, cộng 1 form nhỏ để tự
-// sửa hạn mức / ngày chốt sao kê / số ngày ân hạn ngay tại đây (không có "thanh toán thẻ" nào
-// trong app — chỉ hiển thị thông tin để tự nhớ trả tiền thật cho ngân hàng, đúng hạn).
-function CreditCardOverviewCard({ transactions, settings, onSave, hideAmounts, mobile }) {
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState({ limit: "", closingDay: "16", graceDays: "25" });
-
-  const startEdit = () => {
-    setDraft({
-      limit: settings.limit == null ? "" : String(settings.limit),
-      closingDay: String(settings.closingDay),
-      graceDays: String(settings.graceDays),
-    });
-    setEditing(true);
-  };
-  const save = () => {
-    const closingDay = Math.min(31, Math.max(1, Number(draft.closingDay) || 16));
-    const graceDays = Math.max(0, Number(draft.graceDays) || 0);
-    const limit = draft.limit === "" ? null : Math.max(0, Number(draft.limit) || 0);
-    onSave({ limit, closingDay, graceDays });
-    setEditing(false);
-  };
-
-  const status = useMemo(() => getCreditCardStatus(transactions, settings, todayISO()), [transactions, settings]);
-  if (!status) return null;
-  const { current, lastClosed } = status;
-  const closeDays = daysFromToday(current.closingDate);
-  const dueDays = daysFromToday(lastClosed.dueDate);
-  const fieldStyle = { borderColor: T.border, color: T.ink, background: T.card };
-  // "Hạn mức" là số tiền -> hiển thị có dấu phân cách phần nghìn trong lúc gõ (giống các ô nhập
-  // số tiền khác trong app), vẫn lưu dưới dạng chuỗi chỉ gồm chữ số (digitsOnly) ở state.
-  const formatAmount = (raw) => (raw ? Number(raw).toLocaleString("vi-VN") : "");
-  const digitsOnly = (v) => v.replace(/\D/g, "");
-
-  return (
-    <div className="rounded-2xl bg-white p-4">
-      <div className="flex items-center justify-between mb-3">
-        <div className="flex items-center gap-2">
-          <CreditCard size={15} style={{ color: T.sage }} />
-          <h3 className="text-sm font-medium" style={{ color: T.ink }}>Thẻ tín dụng</h3>
-        </div>
-        <button onClick={() => (editing ? setEditing(false) : startEdit())} className="p-1.5 rounded-md" style={{ color: T.muted }} title="Sửa hạn mức / ngày chốt / số ngày ân hạn">
-          <Pencil size={13} />
-        </button>
-      </div>
-
-      {editing ? (
-        <div className="space-y-3">
-          <div className={`grid gap-3 ${mobile ? "grid-cols-1" : "grid-cols-3"}`}>
-            <div>
-              <label className="text-xs mb-1 block" style={{ color: T.muted }}>Hạn mức (để trống = không giới hạn)</label>
-              <input type="text" inputMode="numeric" value={formatAmount(draft.limit)}
-                onChange={(e) => setDraft((d) => ({ ...d, limit: digitsOnly(e.target.value) }))}
-                placeholder="VD: 20.000.000" className="w-full rounded-lg border px-3 py-2 text-sm focus:outline-none" style={fieldStyle} />
-            </div>
-            <div>
-              <label className="text-xs mb-1 block" style={{ color: T.muted }}>Ngày chốt sao kê (1-31)</label>
-              <input type="number" inputMode="numeric" min={1} max={31} value={draft.closingDay}
-                onChange={(e) => setDraft((d) => ({ ...d, closingDay: e.target.value }))}
-                className="w-full rounded-lg border px-3 py-2 text-sm focus:outline-none" style={fieldStyle} />
-            </div>
-            <div>
-              <label className="text-xs mb-1 block" style={{ color: T.muted }}>Số ngày ân hạn</label>
-              <input type="number" inputMode="numeric" min={0} value={draft.graceDays}
-                onChange={(e) => setDraft((d) => ({ ...d, graceDays: e.target.value }))}
-                className="w-full rounded-lg border px-3 py-2 text-sm focus:outline-none" style={fieldStyle} />
-            </div>
-          </div>
-          <div className="flex gap-2">
-            <button onClick={save} className="rounded-lg text-white text-sm font-medium py-2 px-4 flex items-center gap-1.5" style={{ background: T.inkSolid }}>
-              <Check size={14} /> Lưu
-            </button>
-            <button onClick={() => setEditing(false)} className="rounded-lg border px-3 text-sm" style={{ borderColor: T.border, color: T.muted }}>Hủy</button>
-          </div>
-        </div>
-      ) : (
-        <div className={`grid gap-4 ${mobile ? "grid-cols-1" : "grid-cols-2"}`}>
-          <div>
-            <p className="text-[11px] mb-1" style={{ color: T.muted }}>Kỳ hiện tại (từ {formatDateVN(current.start)})</p>
-            <p className="text-xl font-medium ff-mono" style={{ color: T.ink }}>{mfmt(current.used, hideAmounts)}</p>
-            <p className="text-[11px] mt-0.5" style={{ color: T.muted }}>
-              đã dùng{current.limit != null ? ` / ${mfmt(current.limit, hideAmounts)} hạn mức` : " (chưa đặt hạn mức)"}
-            </p>
-            {current.limit != null && (
-              <p className="text-[11px]" style={{ color: current.available < 0 ? T.rust : T.sage }}>
-                Còn khả dụng: {mfmt(current.available, hideAmounts)}
-              </p>
-            )}
-            <p className="text-[11px] mt-1.5" style={{ color: T.muted }}>
-              Chốt sao kê: {formatDateVN(current.closingDate)} ({closeDays <= 0 ? "hôm nay" : `còn ${closeDays} ngày`})
-            </p>
-          </div>
-          <div>
-            <p className="text-[11px] mb-1" style={{ color: T.muted }}>Kỳ vừa chốt ({formatDateVN(lastClosed.start)} → {formatDateVN(lastClosed.end)})</p>
-            {lastClosed.amount > 0 ? (
-              <>
-                <p className="text-xl font-medium ff-mono" style={{ color: T.ink }}>{mfmt(lastClosed.amount, hideAmounts)}</p>
-                <p className="text-[11px] mt-0.5" style={{ color: lastClosed.overdue ? T.rust : T.muted }}>
-                  Hạn thanh toán: {formatDateVN(lastClosed.dueDate)}
-                </p>
-                <p className="text-[11px] mt-1.5 font-medium" style={{ color: lastClosed.overdue ? T.rust : T.sage }}>
-                  {lastClosed.overdue ? `Quá hạn ${Math.abs(dueDays)} ngày` : dueDays === 0 ? "Hạn thanh toán hôm nay" : `Còn ${dueDays} ngày để thanh toán`}
-                </p>
-              </>
-            ) : (
-              <p className="text-sm" style={{ color: T.muted }}>Không có dư nợ kỳ trước.</p>
-            )}
-          </div>
-        </div>
-      )}
-    </div>
-  );
 }
 
 function MonthPicker({ value, onChange, className = "" }) {
@@ -1049,7 +999,7 @@ function WeekdaySpendingCard({ transactions, categories, month, hideAmounts, vie
 }
 
 // ---------- Tab 1: Overview ----------
-function OverviewTab({ transactions, month, budgets, categories, hideAmounts, viewMode = "web", walletBalances, isActive = true, cumulativeUnallocated, carryOverBalance = 0, creditCardSettings, onUpsertCreditCardSettings, theme = "light" }) {
+function OverviewTab({ transactions, month, budgets, categories, hideAmounts, viewMode = "web", walletBalances, isActive = true, cumulativeUnallocated, carryOverBalance = 0, theme = "light" }) {
   const mobile = viewMode === "app";
   // Màu thật (không phải var()) cho các thuộc tính SVG của recharts — xem comment ở CHART_HEX.
   const CT = CHART_HEX[theme] || CHART_HEX.light;
@@ -1176,13 +1126,6 @@ function OverviewTab({ transactions, month, budgets, categories, hideAmounts, vi
   // SAU (mới): dùng thẳng số "Chưa phân bổ" LŨY KẾ được App tính sẵn và truyền xuống —
   // xem computeCumulativeUnallocated ở đầu file để biết công thức đầy đủ.
   const unallocatedBudget = cumulativeUnallocated;
-  // Trạng thái thẻ tín dụng (kỳ sao kê hiện tại) để hiển thị ở 2 ô KPI riêng: "Đã chi" và "Hạn
-  // mức còn lại" — tính theo mốc HÔM NAY (không theo tháng đang lọc "month" ở trên), khớp đúng
-  // với cách khối CreditCardOverviewCard bên dưới đang tính, để 2 nơi luôn ra cùng một con số.
-  const creditStatus = useMemo(
-    () => (creditCardSettings ? getCreditCardStatus(transactions, creditCardSettings, todayISO()) : null),
-    [transactions, creditCardSettings]
-  );
   const budgetColWidth = 100; // độ rộng ước lượng cho 1 danh mục (2 cột Hạn mức/Đã chi + nhãn)
   const budgetChartWidth = Math.max(budgetVsActual.length * budgetColWidth, budgetColWidth * 5);
 
@@ -1247,8 +1190,8 @@ function OverviewTab({ transactions, month, budgets, categories, hideAmounts, vi
           dung dài nhất — VD hàng có "breakdown" của "Tổng thu nhập tháng" — sẽ quyết định
           chiều cao chung cho mọi hàng), nhìn cân xứng hơn. Trên "app" (mobile) GIỮ NGUYÊN như
           cũ — mỗi thẻ 1 hàng riêng (grid-cols-1) nên không cần và không áp dụng auto-rows-fr.
-          8 thẻ KPI (6 thẻ gốc + 2 thẻ thẻ tín dụng) xếp thành 2 hàng x 4 cột trên web. */}
-      <div className={`grid gap-3 items-stretch ${mobile ? "grid-cols-1" : "grid-cols-4 auto-rows-fr"}`}>
+          Thẻ tín dụng đã tách sang tab riêng "Thẻ tín dụng" — 6 thẻ KPI còn lại xếp 2x3. */}
+      <div className={`grid gap-3 items-stretch ${mobile ? "grid-cols-1" : "grid-cols-3 auto-rows-fr"}`}>
         <KpiCard
           icon={TrendingUp}
           label="Tổng thu nhập tháng"
@@ -1272,33 +1215,7 @@ function OverviewTab({ transactions, month, budgets, categories, hideAmounts, vi
             <KpiCard icon={Landmark} label="Tiền trong tài khoản" value={mfmt(walletBalances.bank, hideAmounts)} accent={walletBalances.bank < 0 ? T.rust : T.green} />
           </>
         )}
-        {creditStatus && (
-          <>
-            <KpiCard
-              icon={CreditCard}
-              label="Đã chi thẻ tín dụng (kỳ hiện tại)"
-              value={mfmt(creditStatus.current.used, hideAmounts)}
-              accent={T.rust}
-            />
-            <KpiCard
-              icon={CreditCard}
-              label="Hạn mức thẻ còn lại"
-              value={mfmt(creditStatus.current.limit != null ? creditStatus.current.available : 0, hideAmounts)}
-              accent={creditStatus.current.limit != null && creditStatus.current.available < 0 ? T.rust : T.sage}
-            />
-          </>
-        )}
       </div>
-
-      {creditCardSettings && (
-        <CreditCardOverviewCard
-          transactions={transactions}
-          settings={creditCardSettings}
-          onSave={onUpsertCreditCardSettings}
-          hideAmounts={hideAmounts}
-          mobile={mobile}
-        />
-      )}
 
       <div className="rounded-2xl bg-white p-4">
         <h3 className="text-sm font-medium mb-2" style={{ color: T.ink }}>Thu / chi theo ngày</h3>
@@ -1574,6 +1491,339 @@ function OverviewTab({ transactions, month, budgets, categories, hideAmounts, vi
       </div>
 
       <WeekdaySpendingCard transactions={transactions} categories={categories} month={month} hideAmounts={hideAmounts} viewMode={mobile ? "app" : "web"} theme={theme} />
+    </div>
+  );
+}
+
+// ---------- Tab "Thẻ tín dụng" (tách riêng khỏi Tổng quan) ----------
+// Gồm: KPI dư nợ theo kỳ (giống cách app ngân hàng hiển thị "Dư nợ cuối kỳ" / "Dư nợ hiện
+// tại"), khối "Khả năng thanh toán" (so sánh dư nợ với tiền mặt + tài khoản thật đang có), form
+// cài đặt thẻ, form ghi sổ cái (trả nợ / hoàn tiền / điều chỉnh) và lịch sử riêng của thẻ (hợp
+// nhất giao dịch quẹt thẻ + sổ cái). Xem giải thích đầy đủ cơ chế ở khối comment "THẺ TÍN DỤNG"
+// phía trên hàm getCreditCardStatus.
+function CreditCardTab({
+  transactions, creditCardSettings, onUpsertCreditCardSettings,
+  creditLedger, onAddCreditLedgerEntry, onDeleteCreditLedgerEntry,
+  walletBalances, hideAmounts, viewMode = "web",
+}) {
+  const mobile = viewMode === "app";
+  const fieldStyle = { borderColor: T.border, color: T.ink, background: T.card };
+  const formatAmount = (raw) => (raw ? Number(raw).toLocaleString("vi-VN") : "");
+  const digitsOnly = (v) => v.replace(/\D/g, "");
+
+  // ---------- Cài đặt thẻ (hạn mức / ngày chốt sao kê / số ngày ân hạn) ----------
+  const [editingSettings, setEditingSettings] = useState(false);
+  const [draft, setDraft] = useState({ limit: "", closingDay: "16", graceDays: "25" });
+  const startEditSettings = () => {
+    setDraft({
+      limit: creditCardSettings.limit == null ? "" : String(creditCardSettings.limit),
+      closingDay: String(creditCardSettings.closingDay),
+      graceDays: String(creditCardSettings.graceDays),
+    });
+    setEditingSettings(true);
+  };
+  const saveSettings = () => {
+    const closingDay = Math.min(31, Math.max(1, Number(draft.closingDay) || 16));
+    const graceDays = Math.max(0, Number(draft.graceDays) || 0);
+    const limit = draft.limit === "" ? null : Math.max(0, Number(draft.limit) || 0);
+    onUpsertCreditCardSettings({ limit, closingDay, graceDays });
+    setEditingSettings(false);
+  };
+
+  const status = useMemo(
+    () => getCreditCardStatus(transactions, creditCardSettings, todayISO(), creditLedger),
+    [transactions, creditCardSettings, creditLedger]
+  );
+  const { current, lastClosed } = status;
+  const closeDays = daysFromToday(current.closingDate);
+  const dueDays = daysFromToday(lastClosed.dueDate);
+
+  // ---------- "Khả năng thanh toán": so sánh Dư nợ hiện tại (tổng) với tiền mặt + tài khoản ----------
+  const realMoney = walletBalances?.total ?? 0;
+  const debtTotal = current.totalDebt;
+  const shortfall = debtTotal - realMoney;
+  const canAfford = shortfall <= 0;
+
+  // ---------- Form thêm bản ghi sổ cái (Trả nợ / Hoàn tiền / Điều chỉnh) ----------
+  const [entryType, setEntryType] = useState("payment"); // "payment" | "cashback" | "adjustment"
+  const [entryDate, setEntryDate] = useState(todayISO());
+  const [entryAmount, setEntryAmount] = useState("");
+  const [entryWallet, setEntryWallet] = useState("bank"); // chỉ dùng khi entryType === "payment"
+  const [adjustSign, setAdjustSign] = useState(1); // chỉ dùng khi entryType === "adjustment"
+  const [entryNote, setEntryNote] = useState("");
+  const [submittingEntry, setSubmittingEntry] = useState(false);
+  const [confirmDeleteLedgerId, setConfirmDeleteLedgerId] = useState(null);
+
+  const entryAmountNum = Number(entryAmount) || 0;
+  const paymentSourceBalance = entryWallet === "cash" ? walletBalances?.cash : walletBalances?.bank;
+  const insufficientForPayment = entryType === "payment" && !!walletBalances && entryAmountNum > paymentSourceBalance;
+  const canSubmitEntry = entryAmountNum > 0 && !!entryDate && !insufficientForPayment;
+
+  const submitEntry = async (e) => {
+    e.preventDefault();
+    if (!canSubmitEntry) return;
+    setSubmittingEntry(true);
+    await onAddCreditLedgerEntry({
+      type: entryType,
+      date: entryDate,
+      amount: entryType === "adjustment" ? entryAmountNum * adjustSign : entryAmountNum,
+      wallet: entryType === "payment" ? entryWallet : null,
+      note: entryNote,
+    });
+    setSubmittingEntry(false);
+    setEntryAmount("");
+    setEntryNote("");
+  };
+
+  // ---------- Lịch sử hợp nhất: Quẹt thẻ (transactions) + Trả nợ/Hoàn tiền/Điều chỉnh (ledger) ----------
+  const historyRows = useMemo(() => {
+    const charges = transactions
+      .filter((t) => t.paymentMethod === "credit" && t.type === "expense")
+      .map((t) => ({ id: `tx-${t.id}`, kind: "charge", date: t.date, amount: t.amount, label: t.category, sub: t.subcategory, sourceId: t.id }));
+    const ledgerRows = (creditLedger || []).map((e) => ({ id: `ledger-${e.id}`, kind: e.type, date: e.date, amount: e.amount, label: e.note, sourceId: e.id }));
+    return [...charges, ...ledgerRows].sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
+  }, [transactions, creditLedger]);
+
+  const KIND_META = {
+    charge: { label: "Quẹt thẻ", bg: T.rustSoft, fg: T.rust },
+    payment: { label: "Trả nợ", bg: T.greenSoft, fg: T.green },
+    cashback: { label: "Hoàn tiền", bg: T.sageSoft, fg: T.sage },
+    adjustment: { label: "Điều chỉnh", bg: T.oliveSoft, fg: T.olive },
+  };
+
+  return (
+    <div className="space-y-4">
+      {/* KPI: Dư nợ cuối kỳ / Phát sinh kỳ này / Dư nợ hiện tại / Hạn mức còn lại */}
+      <div className={`grid gap-3 items-stretch ${mobile ? "grid-cols-1" : "grid-cols-2 lg:grid-cols-4 auto-rows-fr"}`}>
+        <KpiCard
+          icon={CreditCard}
+          label={lastClosed.overdue ? "Dư nợ cuối kỳ (QUÁ HẠN)" : "Dư nợ cuối kỳ"}
+          value={mfmt(lastClosed.amount, hideAmounts)}
+          accent={lastClosed.overdue ? T.rust : T.olive}
+          breakdown={
+            lastClosed.amount > 0
+              ? [
+                  { label: "Hạn thanh toán", value: formatDateVN(lastClosed.dueDate) },
+                  { label: lastClosed.overdue ? "Quá hạn" : "Còn lại", value: `${Math.abs(dueDays)} ngày` },
+                ]
+              : null
+          }
+        />
+        <KpiCard
+          icon={TrendingUp}
+          label="Phát sinh kỳ này (chưa chốt)"
+          value={mfmt(current.spendThisCycle, hideAmounts)}
+          accent={T.sage}
+          breakdown={[{ label: "Chốt sao kê", value: `${formatDateVN(current.closingDate)} (${closeDays <= 0 ? "hôm nay" : `còn ${closeDays} ngày`})` }]}
+        />
+        <KpiCard icon={Wallet} label="Dư nợ hiện tại" value={mfmt(debtTotal, hideAmounts)} accent={debtTotal > 0 ? T.rust : T.green} />
+        <KpiCard
+          icon={CreditCard}
+          label="Hạn mức còn lại"
+          value={current.limit != null ? mfmt(current.available, hideAmounts) : "Không giới hạn"}
+          accent={current.limit != null && current.available < 0 ? T.rust : T.sage}
+        />
+      </div>
+
+      {/* Khả năng thanh toán */}
+      <div className="rounded-2xl bg-white p-4" style={{ borderLeft: `3px solid ${canAfford ? T.green : T.rust}` }}>
+        <h3 className="text-sm font-medium mb-2 flex items-center gap-2" style={{ color: T.ink }}>
+          <AlertTriangle size={14} style={{ color: canAfford ? T.green : T.rust }} /> Khả năng thanh toán
+        </h3>
+        <p className="text-sm" style={{ color: T.ink }}>
+          Dư nợ hiện tại <span className="font-semibold ff-mono">{mfmt(debtTotal, hideAmounts)}</span> so với Tiền mặt + tài khoản hiện có{" "}
+          <span className="font-semibold ff-mono">{mfmt(realMoney, hideAmounts)}</span>
+        </p>
+        <p className="text-sm font-medium mt-1" style={{ color: canAfford ? T.green : T.rust }}>
+          {canAfford
+            ? `Đủ tiền thanh toán (dư ${mfmt(-shortfall, hideAmounts)}).`
+            : `Thiếu ${mfmt(shortfall, hideAmounts)} nếu phải thanh toán toàn bộ dư nợ ngay hôm nay.`}
+        </p>
+      </div>
+
+      {/* Cài đặt thẻ */}
+      <div className="rounded-2xl bg-white p-4">
+        <div className="flex items-center justify-between mb-3">
+          <div className="flex items-center gap-2">
+            <CreditCard size={15} style={{ color: T.sage }} />
+            <h3 className="text-sm font-medium" style={{ color: T.ink }}>Cài đặt thẻ</h3>
+          </div>
+          <button onClick={() => (editingSettings ? setEditingSettings(false) : startEditSettings())} className="p-1.5 rounded-md" style={{ color: T.muted }} title="Sửa hạn mức / ngày chốt / số ngày ân hạn">
+            <Pencil size={13} />
+          </button>
+        </div>
+        {editingSettings ? (
+          <div className="space-y-3">
+            <div className={`grid gap-3 ${mobile ? "grid-cols-1" : "grid-cols-3"}`}>
+              <div>
+                <label className="text-xs mb-1 block" style={{ color: T.muted }}>Hạn mức (để trống = không giới hạn)</label>
+                <input type="text" inputMode="numeric" value={formatAmount(draft.limit)}
+                  onChange={(e) => setDraft((d) => ({ ...d, limit: digitsOnly(e.target.value) }))}
+                  placeholder="VD: 20.000.000" className="w-full rounded-lg border px-3 py-2 text-sm focus:outline-none" style={fieldStyle} />
+              </div>
+              <div>
+                <label className="text-xs mb-1 block" style={{ color: T.muted }}>Ngày chốt sao kê (1-31)</label>
+                <input type="number" inputMode="numeric" min={1} max={31} value={draft.closingDay}
+                  onChange={(e) => setDraft((d) => ({ ...d, closingDay: e.target.value }))}
+                  className="w-full rounded-lg border px-3 py-2 text-sm focus:outline-none" style={fieldStyle} />
+              </div>
+              <div>
+                <label className="text-xs mb-1 block" style={{ color: T.muted }}>Số ngày ân hạn</label>
+                <input type="number" inputMode="numeric" min={0} value={draft.graceDays}
+                  onChange={(e) => setDraft((d) => ({ ...d, graceDays: e.target.value }))}
+                  className="w-full rounded-lg border px-3 py-2 text-sm focus:outline-none" style={fieldStyle} />
+              </div>
+            </div>
+            <div className="flex gap-2">
+              <button onClick={saveSettings} className="rounded-lg text-white text-sm font-medium py-2 px-4 flex items-center gap-1.5" style={{ background: T.inkSolid }}>
+                <Check size={14} /> Lưu
+              </button>
+              <button onClick={() => setEditingSettings(false)} className="rounded-lg border px-3 text-sm" style={{ borderColor: T.border, color: T.muted }}>Hủy</button>
+            </div>
+          </div>
+        ) : (
+          <div className={`grid gap-4 ${mobile ? "grid-cols-1" : "grid-cols-3"}`}>
+            <div>
+              <p className="text-[11px] mb-1" style={{ color: T.muted }}>Hạn mức</p>
+              <p className="text-sm font-medium ff-mono" style={{ color: T.ink }}>{creditCardSettings.limit != null ? mfmt(creditCardSettings.limit, hideAmounts) : "Không giới hạn"}</p>
+            </div>
+            <div>
+              <p className="text-[11px] mb-1" style={{ color: T.muted }}>Chốt sao kê</p>
+              <p className="text-sm font-medium" style={{ color: T.ink }}>Ngày {creditCardSettings.closingDay} hàng tháng ({closeDays <= 0 ? "hôm nay" : `còn ${closeDays} ngày`})</p>
+            </div>
+            <div>
+              <p className="text-[11px] mb-1" style={{ color: T.muted }}>Ân hạn</p>
+              <p className="text-sm font-medium" style={{ color: T.ink }}>{creditCardSettings.graceDays} ngày sau chốt sao kê</p>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Form ghi sổ cái */}
+      <div className="rounded-2xl bg-white p-4">
+        <h3 className="text-sm font-medium mb-3" style={{ color: T.ink }}>Ghi nhận trả nợ / hoàn tiền / điều chỉnh</h3>
+        <form onSubmit={submitEntry} className="space-y-2.5">
+          <div className="flex rounded-lg overflow-hidden text-xs" style={{ border: `1px solid ${T.border}` }}>
+            {[
+              { key: "payment", label: "Trả nợ" },
+              { key: "cashback", label: "Hoàn tiền" },
+              { key: "adjustment", label: "Điều chỉnh" },
+            ].map((opt) => (
+              <button type="button" key={opt.key} onClick={() => setEntryType(opt.key)}
+                className="flex-1 py-2 font-medium transition-colors"
+                style={entryType === opt.key ? { background: T.inkSolid, color: "#fff" } : { background: T.card, color: T.muted }}>
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
+          {entryType === "payment" && (
+            <div className="flex rounded-lg overflow-hidden text-xs" style={{ border: `1px solid ${T.border}` }}>
+              <button type="button" onClick={() => setEntryWallet("bank")}
+                className="flex-1 py-2 font-medium transition-colors flex items-center justify-center gap-1"
+                style={entryWallet === "bank" ? { background: T.inkSolid, color: "#fff" } : { background: T.card, color: T.muted }}>
+                <Landmark size={12} /> Tài khoản
+              </button>
+              <button type="button" onClick={() => setEntryWallet("cash")}
+                className="flex-1 py-2 font-medium transition-colors flex items-center justify-center gap-1"
+                style={entryWallet === "cash" ? { background: T.inkSolid, color: "#fff" } : { background: T.card, color: T.muted }}>
+                <Banknote size={12} /> Tiền mặt
+              </button>
+            </div>
+          )}
+
+          {entryType === "adjustment" && (
+            <div className="flex rounded-lg overflow-hidden text-xs" style={{ border: `1px solid ${T.border}` }}>
+              <button type="button" onClick={() => setAdjustSign(1)}
+                className="flex-1 py-2 font-medium transition-colors"
+                style={adjustSign === 1 ? { background: T.rustSolid, color: "#fff" } : { background: T.card, color: T.muted }}>
+                Tăng dư nợ (+)
+              </button>
+              <button type="button" onClick={() => setAdjustSign(-1)}
+                className="flex-1 py-2 font-medium transition-colors"
+                style={adjustSign === -1 ? { background: T.inkSolid, color: "#fff" } : { background: T.card, color: T.muted }}>
+                Giảm dư nợ (−)
+              </button>
+            </div>
+          )}
+
+          <div className={`grid gap-2.5 ${mobile ? "grid-cols-1" : "grid-cols-2"}`}>
+            <div>
+              <label className="text-xs mb-1 block" style={{ color: T.muted }}>Ngày</label>
+              <DateInputVN value={entryDate} onChange={(e) => setEntryDate(e.target.value)} max={todayISO()}
+                wrapperClassName="w-full" fieldClassName="w-full rounded-lg border px-3 py-2 text-sm focus:outline-none" style={fieldStyle} />
+            </div>
+            <div>
+              <label className="text-xs mb-1 block" style={{ color: T.muted }}>Số tiền</label>
+              <div className="relative">
+                <input type="text" inputMode="numeric" value={formatAmount(entryAmount)}
+                  onChange={(e) => setEntryAmount(digitsOnly(e.target.value))}
+                  placeholder="0" className="w-full rounded-lg border pl-3 pr-9 py-2 text-sm focus:outline-none" style={fieldStyle} />
+                <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs" style={{ color: T.muted }}>đ</span>
+              </div>
+            </div>
+          </div>
+
+          <div>
+            <label className="text-xs mb-1 block" style={{ color: T.muted }}>Ghi chú (tuỳ chọn)</label>
+            <input type="text" value={entryNote} onChange={(e) => setEntryNote(e.target.value)}
+              placeholder="VD: Trả nợ kỳ tháng 11, hoàn tiền mua sắm Shopee..." className="w-full rounded-lg border px-3 py-2 text-sm focus:outline-none" style={fieldStyle} />
+          </div>
+
+          {insufficientForPayment && (
+            <p className="text-[11px]" style={{ color: T.rust }}>
+              {entryWallet === "cash" ? "Ví tiền mặt" : "Tài khoản ngân hàng"} không đủ số dư — hiện chỉ còn {mfmt(paymentSourceBalance, hideAmounts)}.
+            </p>
+          )}
+
+          <button type="submit" disabled={!canSubmitEntry || submittingEntry}
+            className="w-full rounded-lg text-white text-sm font-medium py-2 flex items-center justify-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed"
+            style={{ background: T.inkSolid }}>
+            <Check size={13} /> Ghi nhận
+          </button>
+        </form>
+      </div>
+
+      {/* Lịch sử riêng của thẻ (quẹt thẻ + trả nợ + hoàn tiền + điều chỉnh) */}
+      <div className="rounded-2xl bg-white p-4">
+        <h3 className="text-sm font-medium mb-2.5" style={{ color: T.ink }}>Lịch sử thẻ tín dụng</h3>
+        {historyRows.length === 0 ? (
+          <p className="text-xs py-2" style={{ color: T.muted }}>Chưa có giao dịch nào.</p>
+        ) : (
+          <div className="space-y-1.5 max-h-[420px] overflow-y-auto pr-1">
+            {historyRows.map((r, idx) => {
+              const meta = KIND_META[r.kind];
+              const amountIsIncrease = r.kind === "charge" || (r.kind === "adjustment" && r.amount >= 0);
+              const amountColor = amountIsIncrease ? T.rust : T.green;
+              const amountSign = amountIsIncrease ? "+" : "−";
+              return (
+                <div key={r.id} className="flex items-center gap-2 text-xs"
+                  style={idx !== historyRows.length - 1 ? { paddingBottom: 6, borderBottom: `1px solid ${T.border}` } : undefined}>
+                  <span className="shrink-0" style={{ color: T.muted }}>{formatDateVN(r.date)}</span>
+                  <span className="shrink-0 font-semibold px-1.5 py-0.5 rounded-full text-[10px]" style={{ background: meta.bg, color: meta.fg }}>
+                    {meta.label}
+                  </span>
+                  <span className="flex-1 min-w-0 truncate" style={{ color: T.ink }}>{r.label || "—"}{r.sub ? ` / ${r.sub}` : ""}</span>
+                  <span className="font-semibold shrink-0 ff-mono" style={{ color: amountColor }}>{amountSign}{mfmt(Math.abs(r.amount), hideAmounts)}</span>
+                  {r.kind !== "charge" && (
+                    <button onClick={() => setConfirmDeleteLedgerId(r.sourceId)} className="shrink-0 p-1 rounded-md" style={{ color: T.muted }}>
+                      <Trash2 size={12} />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      <ConfirmModal
+        open={!!confirmDeleteLedgerId}
+        title="Xoá bản ghi"
+        message="Xoá bản ghi này khỏi sổ cái thẻ tín dụng? Hành động này không ảnh hưởng tới giao dịch quẹt thẻ gốc."
+        onConfirm={async () => { await onDeleteCreditLedgerEntry(confirmDeleteLedgerId); setConfirmDeleteLedgerId(null); }}
+        onCancel={() => setConfirmDeleteLedgerId(null)}
+      />
     </div>
   );
 }
@@ -2579,7 +2829,7 @@ function EntryTab({
   onAddTransaction, onUpdateTransaction, onDeleteTransaction, onAddIncomeCategory, onAddSubcategory,
   onDeleteCategory, onDeleteSubcategory,
   walletBalances, walletTransfers, onAddWalletTransfer, onDeleteWalletTransfer,
-  creditCardSettings,
+  creditCardSettings, creditLedger,
 }) {
   const mobile = viewMode === "app";
   const emptyForm = { type: "expense", category: "", subcategory: "", amount: "", date: todayISO(), paymentMethod: "bank" };
@@ -2792,17 +3042,15 @@ function EntryTab({
     return base;
   }, [walletBalances, walletKey, originalTx]);
   const insufficientWallet = form.type === "expense" && form.paymentMethod !== "credit" && !!walletBalances && Number(form.amount) > availableInWallet;
-  // Hạn mức thẻ tín dụng: KHÔNG cộng dồn vĩnh viễn — chỉ tính trong đúng KỲ SAO KÊ chứa ngày
-  // `form.date` (để backdate vẫn đúng), cộng dồn các khoản chi bằng thẻ ĐÃ CÓ trong cùng kỳ đó
-  // (trừ chính giao dịch đang sửa, nếu có) rồi so với hạn mức — bỏ qua nếu chưa đặt hạn mức.
-  const creditUsedInCycle = useMemo(() => {
+  // Hạn mức thẻ tín dụng: tính theo DƯ NỢ LŨY KẾ THẬT tới hết ngày `form.date` (để backdate vẫn
+  // đúng) — gồm cả sổ cái trả nợ/hoàn tiền/điều chỉnh (xem computeCreditDebt), KHÔNG chỉ riêng
+  // kỳ sao kê chứa ngày đó như bản cũ (trừ chính giao dịch đang sửa, nếu có) — bỏ qua nếu chưa
+  // đặt hạn mức.
+  const creditDebtAsOfDate = useMemo(() => {
     if (form.paymentMethod !== "credit" || !form.date) return 0;
-    const cycle = creditCycleForDate(form.date, creditCardSettings.closingDay);
-    return transactions
-      .filter((t) => t.id !== editingId && t.paymentMethod === "credit" && t.type === "expense" && t.date >= cycle.cycleStart && t.date <= cycle.closingDate)
-      .reduce((s, t) => s + t.amount, 0);
-  }, [transactions, form.paymentMethod, form.date, creditCardSettings.closingDay, editingId]);
-  const creditAvailable = creditCardSettings.limit != null ? creditCardSettings.limit - creditUsedInCycle : Infinity;
+    return computeCreditDebt(transactions, creditLedger, form.date, editingId);
+  }, [transactions, creditLedger, form.paymentMethod, form.date, editingId]);
+  const creditAvailable = creditCardSettings.limit != null ? creditCardSettings.limit - creditDebtAsOfDate : Infinity;
   const insufficientCredit = form.type === "expense" && form.paymentMethod === "credit" && creditCardSettings.limit != null && Number(form.amount) > creditAvailable;
   // Chỉ hợp lệ khi có đủ danh mục, số tiền, và ngày — phần chi tiết (subcategory) không bắt buộc.
   const canSubmit = !!form.category && !!form.amount && Number(form.amount) > 0 && !!form.date && form.date <= todayISO() && !insufficientWallet && !insufficientCredit;
@@ -2920,7 +3168,7 @@ function EntryTab({
           )}
           {insufficientCredit && (
             <p className="text-[11px] mt-1.5" style={{ color: T.rust }}>
-              Vượt hạn mức khả dụng của thẻ tín dụng trong kỳ sao kê này — hiện chỉ còn {mfmt(creditAvailable, hideAmounts)}.
+              Vượt hạn mức khả dụng của thẻ tín dụng — hiện chỉ còn {mfmt(creditAvailable, hideAmounts)}.
             </p>
           )}
         </div>
@@ -3976,6 +4224,8 @@ export default function App() {
   // mức để trống = chưa giới hạn) ngay cả khi người dùng chưa lưu gì vào Supabase lần nào, để
   // thẻ "Thẻ tín dụng" ở Tổng quan không bao giờ hiện trống trơn.
   const [creditCardSettings, setCreditCardSettings] = useState({ limit: null, closingDay: 16, graceDays: 25 });
+  // Sổ cái riêng của thẻ tín dụng (fin_credit_card_ledger) — trả nợ / hoàn tiền / điều chỉnh.
+  const [creditLedger, setCreditLedger] = useState([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(null);
   const [tab, setTab] = useState("overview");
@@ -4109,6 +4359,17 @@ export default function App() {
         graceDays: settingsRes.data.grace_days,
       });
     }
+
+    // Sổ cái thẻ tín dụng: cũng là bảng MỚI (fin_credit_card_ledger) — tải riêng và bỏ qua lỗi
+    // lặng lẽ như trên, với cùng lý do (người dùng cần tự chạy SQL tạo bảng trước).
+    const ledgerRes = await supabase
+      .from("fin_credit_card_ledger")
+      .select("*")
+      .order("date", { ascending: false })
+      .order("created_at", { ascending: false });
+    if (!ledgerRes.error) {
+      setCreditLedger((ledgerRes.data || []).map(mapCreditLedgerRow));
+    }
   }, []);
 
   useEffect(() => {
@@ -4122,27 +4383,25 @@ export default function App() {
       setWalletTransfers([]); setBudgetTransfers([]); setLoading(false);
       setMyProfile(null);
       setCreditCardSettings({ limit: null, closingDay: 16, graceDays: 25 });
+      setCreditLedger([]);
     }
   }, [session, fetchAll, fetchMyProfile]);
 
   /* ---------- handlers: mỗi hàm cập nhật UI ngay, rồi đồng bộ với Supabase ---------- */
   // Chuẩn hoá paymentMethod về đúng 1 trong 3 giá trị hợp lệ — phòng khi có giá trị lạ lọt vào.
   const normalizePM = (pm) => (pm === "cash" || pm === "credit" ? pm : "bank");
-  // Kiểm tra hạn mức thẻ tín dụng cho MỘT kỳ sao kê cụ thể (kỳ chứa `date`), có thể loại trừ
-  // 1 giao dịch theo id (dùng khi sửa, để không tự cộng trùng chính giao dịch đang sửa).
-  const creditUsedInCycleExcluding = (date, excludeId) => {
-    const cycle = creditCycleForDate(date, creditCardSettings.closingDay);
-    return transactions
-      .filter((t) => t.id !== excludeId && t.paymentMethod === "credit" && t.type === "expense" && t.date >= cycle.cycleStart && t.date <= cycle.closingDate)
-      .reduce((s, t) => s + t.amount, 0);
-  };
+  // Kiểm tra hạn mức thẻ tín dụng tính theo DƯ NỢ LŨY KẾ THẬT tới hết ngày `date` (xem
+  // computeCreditDebt — gồm cả sổ cái trả nợ/hoàn tiền/điều chỉnh, KHÔNG chỉ riêng kỳ sao kê
+  // chứa `date` như bản cũ), có thể loại trừ 1 giao dịch theo id (dùng khi sửa, để không tự
+  // cộng trùng chính giao dịch đang sửa).
+  const creditDebtExcluding = (date, excludeId) => computeCreditDebt(transactions, creditLedger, date, excludeId);
   const addTransaction = async (record) => {
     if (!supabase) { setLoadError("Chưa cấu hình Supabase — không thể lưu khoản ghi."); return; }
     const pm = normalizePM(record.paymentMethod);
     if (record.type === "expense") {
       if (pm === "credit") {
-        if (creditCardSettings.limit != null && creditUsedInCycleExcluding(record.date, null) + record.amount > creditCardSettings.limit) {
-          alert("Thẻ tín dụng không đủ hạn mức khả dụng trong kỳ sao kê này để ghi khoản chi này.");
+        if (creditCardSettings.limit != null && creditDebtExcluding(record.date, null) + record.amount > creditCardSettings.limit) {
+          alert("Thẻ tín dụng không đủ hạn mức khả dụng để ghi khoản chi này.");
           return;
         }
       } else {
@@ -4172,8 +4431,8 @@ export default function App() {
     const original = transactions.find((t) => t.id === id);
     if (record.type === "expense") {
       if (pm === "credit") {
-        if (creditCardSettings.limit != null && creditUsedInCycleExcluding(record.date, id) + record.amount > creditCardSettings.limit) {
-          alert("Thẻ tín dụng không đủ hạn mức khả dụng trong kỳ sao kê này để lưu thay đổi này.");
+        if (creditCardSettings.limit != null && creditDebtExcluding(record.date, id) + record.amount > creditCardSettings.limit) {
+          alert("Thẻ tín dụng không đủ hạn mức khả dụng để lưu thay đổi này.");
           return;
         }
       } else {
@@ -4292,6 +4551,33 @@ export default function App() {
       .upsert({ credit_limit: limit, closing_day: closingDay, grace_days: graceDays }, { onConflict: "user_id" });
     if (error) setLoadError(error.message);
   };
+
+  // Thêm 1 bản ghi vào SỔ CÁI thẻ tín dụng: "payment" (trả nợ, rút tiền thật từ cash/bank),
+  // "cashback" (hoàn tiền, không đụng ví) hoặc "adjustment" (điều chỉnh tay, số tiền có dấu).
+  // Đây KHÔNG phải là fin_transactions nên không tính vào bất kỳ ngân sách/danh mục nào — chỉ
+  // ảnh hưởng tới dư nợ thẻ (xem computeCreditDebt) và, riêng với "payment", tới walletBalances.
+  const addCreditLedgerEntry = async ({ type, date, amount, wallet, note }) => {
+    if (!amount) return;
+    if (type === "payment") {
+      const sourceBalance = wallet === "cash" ? walletBalances.cash : walletBalances.bank;
+      if (amount > sourceBalance) {
+        alert(`${wallet === "cash" ? "Ví tiền mặt" : "Tài khoản ngân hàng"} không đủ số dư để trả nợ thẻ tín dụng số tiền này.`);
+        return;
+      }
+    }
+    if (!supabase) { setLoadError("Chưa cấu hình Supabase — không thể lưu bản ghi này."); return; }
+    const payload = { type, date, amount, wallet: type === "payment" ? wallet : null, note: note || null };
+    const { data, error } = await supabase.from("fin_credit_card_ledger").insert(payload).select().single();
+    if (error) { setLoadError(error.message); return; }
+    setCreditLedger((prev) => [mapCreditLedgerRow(data), ...prev]);
+  };
+  const deleteCreditLedgerEntry = async (id) => {
+    setCreditLedger((prev) => prev.filter((e) => e.id !== id));
+    if (!supabase) return;
+    const { error } = await supabase.from("fin_credit_card_ledger").delete().eq("id", id);
+    if (error) setLoadError(error.message);
+  };
+
   const upsertBudget = async (budgetMonth, category, amount) => {
     setBudgets((prev) => {
       const cur = prev[budgetMonth] || { total: null, categories: {} };
@@ -4353,6 +4639,7 @@ export default function App() {
     { id: "flow", label: "Trực quan dòng tiền", shortLabel: "Dòng tiền", icon: GitBranch },
     { id: "entry", label: "Ghi chép thu chi", shortLabel: "Ghi chép", icon: NotebookPen },
     { id: "budget", label: "Lập ngân sách", shortLabel: "Ngân sách", icon: Target },
+    { id: "credit", label: "Thẻ tín dụng", shortLabel: "Thẻ TD", icon: CreditCard },
     ...(isAdmin ? [{ id: "users", label: "Người dùng", shortLabel: "Người dùng", icon: Users }] : []),
   ];
   const currentTabLabel = tabs.find((t) => t.id === tab)?.label;
@@ -4380,8 +4667,15 @@ export default function App() {
       if (w.direction === "cash_to_bank") { cash -= w.amount; bank += w.amount; }
       else { cash += w.amount; bank -= w.amount; }
     });
+    // Trả nợ thẻ tín dụng (sổ cái fin_credit_card_ledger, type="payment") rút tiền THẬT ra khỏi
+    // ví cash/bank — giống hệt một khoản chi, NHƯNG không phải là fin_transactions nên không
+    // đụng tới ngân sách (xem khối comment "THẺ TÍN DỤNG" ở computeCreditDebt/getCreditCardStatus).
+    creditLedger.forEach((e) => {
+      if (e.type !== "payment") return;
+      if (e.wallet === "cash") cash -= e.amount; else bank -= e.amount;
+    });
     return { cash, bank, total: cash + bank };
-  }, [transactions, walletTransfers]);
+  }, [transactions, walletTransfers, creditLedger]);
 
   // "Chưa phân bổ" LŨY KẾ (kiểu YNAB) tính tới hết tháng đang xem — dùng chung cho cả 3 tab
   // (Tổng quan, Trực quan dòng tiền, Lập ngân sách) để 3 nơi luôn khớp nhau tuyệt đối.
@@ -4436,7 +4730,7 @@ export default function App() {
           ở tab "Tổng quan" bị khởi tạo lại từ đầu mỗi lần quay lại tab đó, có lúc lỡ nhịp đo và
           hiện bảng xếp hạng dài tràn lan cho tới khi tải lại cả trang mới hết. */}
       <div style={{ display: tab === "overview" ? "block" : "none" }}>
-        <OverviewTab transactions={transactions} month={month} budgets={budgets} categories={categories} hideAmounts={hideAmounts} viewMode={viewMode === "app" ? "app" : "web"} walletBalances={walletBalances} isActive={tab === "overview"} cumulativeUnallocated={cumulativeUnallocated} carryOverBalance={carryOverBalance} creditCardSettings={creditCardSettings} onUpsertCreditCardSettings={upsertCreditCardSettings} theme={theme} />
+        <OverviewTab transactions={transactions} month={month} budgets={budgets} categories={categories} hideAmounts={hideAmounts} viewMode={viewMode === "app" ? "app" : "web"} walletBalances={walletBalances} isActive={tab === "overview"} cumulativeUnallocated={cumulativeUnallocated} carryOverBalance={carryOverBalance} theme={theme} />
       </div>
       <div style={{ display: tab === "flow" ? "block" : "none" }}>
         <CashFlowTab transactions={transactions} month={month} budgets={budgets} viewMode={viewMode === "app" ? "app" : "web"} hideAmounts={hideAmounts} cumulativeUnallocated={cumulativeUnallocated} carryOverBalance={carryOverBalance} />
@@ -4462,7 +4756,20 @@ export default function App() {
           onDeleteCategory={deleteCategory} onDeleteSubcategory={deleteSubcategory}
           walletBalances={walletBalances} walletTransfers={walletTransfers}
           onAddWalletTransfer={addWalletTransfer} onDeleteWalletTransfer={deleteWalletTransfer}
+          creditCardSettings={creditCardSettings} creditLedger={creditLedger}
+        />
+      </div>
+      <div style={{ display: tab === "credit" ? "block" : "none" }}>
+        <CreditCardTab
+          transactions={transactions}
           creditCardSettings={creditCardSettings}
+          onUpsertCreditCardSettings={upsertCreditCardSettings}
+          creditLedger={creditLedger}
+          onAddCreditLedgerEntry={addCreditLedgerEntry}
+          onDeleteCreditLedgerEntry={deleteCreditLedgerEntry}
+          walletBalances={walletBalances}
+          hideAmounts={hideAmounts}
+          viewMode={viewMode === "app" ? "app" : "web"}
         />
       </div>
       {isAdmin && (
