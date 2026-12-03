@@ -1697,9 +1697,36 @@ function CreditCardTab({
 
       {/* Khả năng thanh toán */}
       <div className="rounded-2xl bg-white p-4" style={{ borderLeft: `3px solid ${canAfford ? T.green : T.rust}` }}>
-        <h3 className="text-sm font-medium mb-2 flex items-center gap-2" style={{ color: T.ink }}>
+        <h3 className="text-sm font-medium mb-3 flex items-center gap-2" style={{ color: T.ink }}>
           <AlertTriangle size={14} style={{ color: canAfford ? T.green : T.rust }} /> Khả năng thanh toán
         </h3>
+
+        {/* Biểu đồ cột ngang so sánh Dư nợ hiện tại với Tiền mặt + tài khoản — cả 2 thanh cùng
+            scale theo 1 giá trị lớn nhất chung (barMax), nên nhìn độ dài 2 thanh là biết ngay
+            bên nào đang "thắng": thanh Dư nợ dài hơn → thiếu tiền (đỏ); thanh Tiền mặt + tài
+            khoản dài bằng hoặc hơn → đủ khả năng thanh toán (xanh). Không cần đọc số vẫn hiểu
+            ngay, số liệu chính xác vẫn hiện kèm bên phải mỗi thanh. */}
+        <div className="space-y-2.5 mb-3">
+          {[
+            { label: "Dư nợ hiện tại", value: debtTotal, color: T.rust },
+            { label: "Tiền mặt + tài khoản", value: realMoney, color: canAfford ? T.green : T.sage },
+          ].map((row) => {
+            const barMax = Math.max(debtTotal, realMoney, 1);
+            const pct = row.value <= 0 ? 0 : Math.max(2, Math.min(100, (row.value / barMax) * 100));
+            return (
+              <div key={row.label}>
+                <div className="flex items-center justify-between text-xs mb-1">
+                  <span style={{ color: T.muted }}>{row.label}</span>
+                  <span className="font-semibold ff-mono" style={{ color: T.ink }}>{mfmt(row.value, hideAmounts)}</span>
+                </div>
+                <div className="h-2.5 rounded-full overflow-hidden" style={{ background: T.border }}>
+                  <div className="h-full rounded-full" style={{ width: `${pct}%`, background: row.color }} />
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
         <p className="text-sm" style={{ color: T.ink }}>
           Dư nợ hiện tại <span className="font-semibold ff-mono">{mfmt(debtTotal, hideAmounts)}</span> so với Tiền mặt + tài khoản hiện có{" "}
           <span className="font-semibold ff-mono">{mfmt(realMoney, hideAmounts)}</span>
