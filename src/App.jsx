@@ -1020,7 +1020,7 @@ function WeekdaySpendingCard({ transactions, categories, month, hideAmounts, vie
 }
 
 // ---------- Tab 1: Overview ----------
-function OverviewTab({ transactions, month, budgets, categories, hideAmounts, viewMode = "web", walletBalances, isActive = true, cumulativeUnallocated, carryOverBalance = 0, theme = "light" }) {
+function OverviewTab({ transactions, month, budgets, categories, hideAmounts, viewMode = "web", walletBalances, isActive = true, cumulativeUnallocated, carryOverBalance = 0, theme = "light", creditCardSettings, creditLedger }) {
   const mobile = viewMode === "app";
   // Màu thật (không phải var()) cho các thuộc tính SVG của recharts — xem comment ở CHART_HEX.
   const CT = CHART_HEX[theme] || CHART_HEX.light;
@@ -1068,6 +1068,13 @@ function OverviewTab({ transactions, month, budgets, categories, hideAmounts, vi
     [transactions, month]
   );
   const balance = cumulativeBalance;
+
+  // 2 KPI "mượn" từ tab Thẻ tín dụng để xem nhanh ngay ở Tổng quan, KHÔNG tính lại công thức —
+  // gọi thẳng đúng hàm getCreditCardStatus dùng chung với tab "Thẻ tín dụng" nên luôn khớp nhau.
+  const creditStatus = useMemo(
+    () => getCreditCardStatus(transactions, creditCardSettings, todayISO(), creditLedger),
+    [transactions, creditCardSettings, creditLedger]
+  );
 
   const mb = budgets[month] || { total: null, categories: {} };
 
@@ -1217,8 +1224,9 @@ function OverviewTab({ transactions, month, budgets, categories, hideAmounts, vi
           dung dài nhất — VD hàng có "breakdown" của "Tổng thu nhập tháng" — sẽ quyết định
           chiều cao chung cho mọi hàng), nhìn cân xứng hơn. Trên "app" (mobile) GIỮ NGUYÊN như
           cũ — mỗi thẻ 1 hàng riêng (grid-cols-1) nên không cần và không áp dụng auto-rows-fr.
-          Thẻ tín dụng đã tách sang tab riêng "Thẻ tín dụng" — 6 thẻ KPI còn lại xếp 2x3. */}
-      <div className={`grid gap-3 items-stretch ${mobile ? "grid-cols-1" : "grid-cols-3 auto-rows-fr"}`}>
+          8 thẻ KPI xếp 2 dòng x 4 cột — chi tiết đầy đủ về thẻ tín dụng (sổ cái, lịch sử, khả
+          năng thanh toán...) vẫn ở tab riêng "Thẻ tín dụng", đây chỉ là 2 ô xem nhanh. */}
+      <div className={`grid gap-3 items-stretch ${mobile ? "grid-cols-1" : "grid-cols-4 auto-rows-fr"}`}>
         <KpiCard
           icon={TrendingUp}
           label="Tổng thu nhập tháng"
@@ -1242,6 +1250,18 @@ function OverviewTab({ transactions, month, budgets, categories, hideAmounts, vi
             <KpiCard icon={Landmark} label="Tiền trong tài khoản" value={mfmt(walletBalances.bank, hideAmounts)} accent={walletBalances.bank < 0 ? T.rust : T.green} />
           </>
         )}
+        <KpiCard
+          icon={TrendingUp}
+          label="Phát sinh kỳ này (chưa chốt)"
+          value={mfmt(creditStatus.current.spendThisCycle, hideAmounts)}
+          accent={T.sage}
+        />
+        <KpiCard
+          icon={CreditCard}
+          label="Hạn mức còn lại"
+          value={creditStatus.current.limit != null ? mfmt(creditStatus.current.available, hideAmounts) : "Không giới hạn"}
+          accent={creditStatus.current.limit != null && creditStatus.current.available < 0 ? T.rust : T.sage}
+        />
       </div>
 
       <div className="rounded-2xl bg-white p-4">
@@ -1811,32 +1831,44 @@ function CreditCardTab({
         </form>
       </div>
 
-      {/* Lịch sử riêng của thẻ (quẹt thẻ + trả nợ + hoàn tiền + điều chỉnh) */}
+      {/* Lịch sử riêng của thẻ (quẹt thẻ + trả nợ + hoàn tiền + điều chỉnh) — dùng chung khuôn
+          dạng với "Nhật ký" ở tab Nhập liệu: viền trái màu + 2 dòng nội dung bên trái (nhãn
+          trên, ngày dưới) + badge loại bút toán + số tiền + nút xoá, thay vì nhồi hết vào 1
+          hàng ngang như trước (vừa chật vừa khó đọc). */}
       <div className="rounded-2xl bg-white p-4">
-        <h3 className="text-sm font-medium mb-2.5" style={{ color: T.ink }}>Lịch sử thẻ tín dụng</h3>
+        <h3 className="text-sm font-medium mb-2.5 px-0.5" style={{ color: T.ink }}>Lịch sử thẻ tín dụng</h3>
         {historyRows.length === 0 ? (
-          <p className="text-xs py-2" style={{ color: T.muted }}>Chưa có giao dịch nào.</p>
+          <p className="text-xs py-2 px-0.5" style={{ color: T.muted }}>Chưa có giao dịch nào.</p>
         ) : (
-          <div className="space-y-1.5 max-h-[420px] overflow-y-auto pr-1">
+          <div className="max-h-[460px] overflow-y-auto -mx-4">
             {historyRows.map((r, idx) => {
               const meta = KIND_META[r.kind];
               const amountIsIncrease = r.kind === "charge" || (r.kind === "adjustment" && r.amount >= 0);
               const amountColor = amountIsIncrease ? T.rust : T.green;
               const amountSign = amountIsIncrease ? "+" : "−";
               return (
-                <div key={r.id} className="flex items-center gap-2 text-xs"
-                  style={idx !== historyRows.length - 1 ? { paddingBottom: 6, borderBottom: `1px solid ${T.border}` } : undefined}>
-                  <span className="shrink-0" style={{ color: T.muted }}>{formatDateVN(r.date)}</span>
-                  <span className="shrink-0 font-semibold px-1.5 py-0.5 rounded-full text-[10px]" style={{ background: meta.bg, color: meta.fg }}>
+                <div key={r.id} className="flex items-center gap-3 px-4 py-3"
+                  style={idx !== historyRows.length - 1 ? { borderBottom: `1px solid ${T.border}` } : undefined}>
+                  <span className="w-1.5 h-8 rounded-full shrink-0" style={{ background: amountColor }} />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-medium truncate" style={{ color: T.ink }}>
+                      {r.label || "—"}{r.sub ? ` · ${r.sub}` : ""}
+                    </p>
+                    <p className="text-xs" style={{ color: T.muted }}>{formatDateVN(r.date)}</p>
+                  </div>
+                  <span className="shrink-0 font-semibold px-2 py-1 rounded-full text-[10.5px]" style={{ background: meta.bg, color: meta.fg }}>
                     {meta.label}
                   </span>
-                  <span className="flex-1 min-w-0 truncate" style={{ color: T.ink }}>{r.label || "—"}{r.sub ? ` / ${r.sub}` : ""}</span>
-                  <span className="font-semibold shrink-0 ff-mono" style={{ color: amountColor }}>{amountSign}{mfmt(Math.abs(r.amount), hideAmounts)}</span>
-                  {r.kind !== "charge" && (
-                    <button onClick={() => setConfirmDeleteLedgerId(r.sourceId)} className="shrink-0 p-1 rounded-md" style={{ color: T.muted }}>
-                      <Trash2 size={12} />
-                    </button>
-                  )}
+                  <p className="text-sm font-semibold shrink-0 ff-mono" style={{ color: amountColor }}>
+                    {amountSign}{mfmt(Math.abs(r.amount), hideAmounts)}
+                  </p>
+                  <div className="w-7 h-7 shrink-0 flex items-center justify-center">
+                    {r.kind !== "charge" && (
+                      <button onClick={() => setConfirmDeleteLedgerId(r.sourceId)} className="p-1.5 rounded-md" style={{ color: T.muted }}>
+                        <Trash2 size={14} />
+                      </button>
+                    )}
+                  </div>
                 </div>
               );
             })}
@@ -4765,7 +4797,7 @@ export default function App() {
           ở tab "Tổng quan" bị khởi tạo lại từ đầu mỗi lần quay lại tab đó, có lúc lỡ nhịp đo và
           hiện bảng xếp hạng dài tràn lan cho tới khi tải lại cả trang mới hết. */}
       <div style={{ display: tab === "overview" ? "block" : "none" }}>
-        <OverviewTab transactions={transactions} month={month} budgets={budgets} categories={categories} hideAmounts={hideAmounts} viewMode={viewMode === "app" ? "app" : "web"} walletBalances={walletBalances} isActive={tab === "overview"} cumulativeUnallocated={cumulativeUnallocated} carryOverBalance={carryOverBalance} theme={theme} />
+        <OverviewTab transactions={transactions} month={month} budgets={budgets} categories={categories} hideAmounts={hideAmounts} viewMode={viewMode === "app" ? "app" : "web"} walletBalances={walletBalances} isActive={tab === "overview"} cumulativeUnallocated={cumulativeUnallocated} carryOverBalance={carryOverBalance} theme={theme} creditCardSettings={creditCardSettings} creditLedger={creditLedger} />
       </div>
       <div style={{ display: tab === "flow" ? "block" : "none" }}>
         <CashFlowTab transactions={transactions} month={month} budgets={budgets} viewMode={viewMode === "app" ? "app" : "web"} hideAmounts={hideAmounts} cumulativeUnallocated={cumulativeUnallocated} carryOverBalance={carryOverBalance} />
