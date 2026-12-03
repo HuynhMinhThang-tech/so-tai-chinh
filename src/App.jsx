@@ -1584,6 +1584,14 @@ function CreditCardTab({
   const { current, lastClosed } = status;
   const closeDays = daysFromToday(current.closingDate);
   const dueDays = daysFromToday(lastClosed.dueDate);
+  // Hạn thanh toán DỰ KIẾN của kỳ hiện tại (chưa chốt) = ngày chốt sao kê của kỳ này + số ngày
+  // ân hạn — tính trước để hiển thị ở thẻ "Phát sinh kỳ này", giúp người dùng biết trước khoản
+  // phát sinh kỳ này sẽ phải trả chậm nhất vào ngày nào (khác với "Hạn thanh toán" ở thẻ "Dư nợ
+  // cuối kỳ", vốn dùng cho kỳ ĐÃ chốt, lấy thẳng từ lastClosed.dueDate).
+  const currentDueDate = useMemo(() => {
+    const [y, m, d] = current.closingDate.split("-").map(Number);
+    return localISODate(new Date(y, m - 1, d + (creditCardSettings.graceDays || 0)));
+  }, [current.closingDate, creditCardSettings.graceDays]);
 
   // ---------- "Khả năng thanh toán": so sánh Dư nợ hiện tại (tổng) với tiền mặt + tài khoản ----------
   const realMoney = walletBalances?.total ?? 0;
@@ -1661,7 +1669,10 @@ function CreditCardTab({
           label="Phát sinh kỳ này (chưa chốt)"
           value={mfmt(current.spendThisCycle, hideAmounts)}
           accent={T.sage}
-          breakdown={[{ label: "Chốt sao kê", value: `${formatDateVN(current.closingDate)} (${closeDays <= 0 ? "hôm nay" : `còn ${closeDays} ngày`})` }]}
+          breakdown={[
+            { label: "Chốt sao kê", value: `${formatDateVN(current.closingDate)} (${closeDays <= 0 ? "hôm nay" : `còn ${closeDays} ngày`})` },
+            { label: "Hạn thanh toán (dự kiến)", value: formatDateVN(currentDueDate) },
+          ]}
         />
         <KpiCard icon={Wallet} label="Dư nợ hiện tại" value={mfmt(debtTotal, hideAmounts)} accent={debtTotal > 0 ? T.rust : T.green} />
         <KpiCard
