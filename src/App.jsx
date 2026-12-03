@@ -147,9 +147,15 @@ function prevMonthOf(ym) {
 // ngày cắt (cutoffDate, dạng "YYYY-MM-DD") cho trước. Dùng để lấy "số dư cuối tháng trước" — tức
 // là số tiền còn lại ("carry-over") sẽ được mang sang tháng sau, mà KHÔNG ghi thành một giao dịch
 // thật nào cả (chỉ là con số suy ra từ các giao dịch đã có).
+// LƯU Ý: bỏ qua giao dịch paymentMethod==="credit" — thẻ tín dụng là TIỀN VAY (nợ), không phải
+// tiền thật đã rời ví/tài khoản, nên không được tính vào số dư tiền thật này (khớp với
+// walletBalances, vốn cũng loại trừ y hệt). Việc này đảm bảo "cơ chế cũ" (thu/chi tiền thật)
+// vận hành đúng như khi CHƯA CÓ thẻ tín dụng — thẻ tín dụng có vũ trụ tính toán riêng ở tab
+// "Thẻ tín dụng" (xem getCreditCardStatus/computeCreditDebt), không trộn lẫn vào đây.
 function computeCumulativeBalanceUpTo(transactions, cutoffDate) {
   return transactions.reduce((sum, t) => {
     if (t.date > cutoffDate) return sum;
+    if (t.paymentMethod === "credit") return sum;
     return sum + (t.type === "income" ? t.amount : -t.amount);
   }, 0);
 }
@@ -317,6 +323,14 @@ function getCreditCardStatus(transactions, settings, today, ledger) {
 //   tháng đó, "Chưa phân bổ" sẽ bằng CHÍNH XÁC số dư thực tế đang có trong ví (tiền mặt +
 //   tài khoản) tính tới lúc đó — vì lúc này mọi khoản dư của các tháng trước đều đã "được
 //   thả tự do" trở lại, không còn khoản nào bị khoá cứng vào danh mục cũ nữa.
+//
+//   THẺ TÍN DỤNG: giao dịch paymentMethod==="credit" KHÔNG được tính vào "ĐÃ CHI THỰC TẾ" ở
+//   đây — vì đó là tiền VAY (nợ), chưa phải tiền thật rời khỏi ví/tài khoản, nên quẹt thẻ
+//   không được phép tự động trừ vào pool "Chưa phân bổ" (nếu không, dùng thẻ cho chi tiêu
+//   sinh hoạt sẽ làm "Chưa phân bổ"/"Tổng chi tiêu" sai lệch so với tiền thật đang có). Thẻ
+//   tín dụng có cơ chế riêng hoàn toàn tách biệt ở tab "Thẻ tín dụng" (dư nợ, hạn mức, khả
+//   năng thanh toán) — đây chính là "cơ chế cũ" được giữ nguyên y như khi CHƯA có thẻ tín
+//   dụng, đúng theo yêu cầu không sửa cơ chế cũ mà chỉ bổ sung thêm hướng cho thẻ tín dụng.
 // ============================================================
 function computeCumulativeUnallocated(transactions, budgets, month) {
   const monthStart = `${month}-01`;
@@ -329,8 +343,9 @@ function computeCumulativeUnallocated(transactions, budgets, month) {
   );
   // Tổng ĐÃ CHI THỰC TẾ của các tháng TRƯỚC tháng đang xem (các tháng đã "đóng sổ") — dùng
   // số thực chi, KHÔNG dùng số đã lập ngân sách, để phần lập dư không tiêu hết tự trả về pool.
+  // Loại trừ chi tiêu bằng thẻ tín dụng (xem khối comment ở trên).
   const spentBeforeThisMonth = transactions.reduce(
-    (s, t) => (t.type === "expense" && t.date < monthStart ? s + t.amount : s),
+    (s, t) => (t.type === "expense" && t.paymentMethod !== "credit" && t.date < monthStart ? s + t.amount : s),
     0
   );
   // Ngân sách đã lập CHO ĐÚNG tháng đang xem (tháng này vẫn đang "mở" nên vẫn coi là giữ chỗ)
@@ -820,8 +835,12 @@ function WeekdaySpendingCard({ transactions, categories, month, hideAmounts, vie
   };
 
   // Danh sách các tháng có phát sinh chi tiêu, để đổ vào bộ lọc "THÁNG" (luôn có tháng hiện tại).
+  // Loại trừ thẻ tín dụng — thẻ này là tiền vay, không phải chi tiêu tiền thật (xem comment ở
+  // computeCumulativeUnallocated); thẻ tín dụng có lịch sử riêng ở tab "Thẻ tín dụng".
   const availableMonths = useMemo(() => {
-    const set = new Set(transactions.filter((t) => t.type === "expense").map((t) => t.date.slice(0, 7)));
+    const set = new Set(
+      transactions.filter((t) => t.type === "expense" && t.paymentMethod !== "credit").map((t) => t.date.slice(0, 7))
+    );
     set.add(month);
     return Array.from(set).sort().reverse();
   }, [transactions, month]);
@@ -846,8 +865,10 @@ function WeekdaySpendingCard({ transactions, categories, month, hideAmounts, vie
   const handleSubcategoryChange = (v) => { setFilterSubcategory(v); resetDrill(); };
 
   // Tập giao dịch CHI TIÊU khớp với 3 bộ lọc phía trên (chưa tính phần khoan sâu theo thứ).
+  // Loại trừ thẻ tín dụng (xem comment ở availableMonths bên trên).
   const baseFiltered = useMemo(() => transactions.filter((t) =>
     t.type === "expense" &&
+    t.paymentMethod !== "credit" &&
     t.date.startsWith(filterMonth) &&
     (!filterCategory || t.category === filterCategory) &&
     (!filterSubcategory || t.subcategory === filterSubcategory)
@@ -1021,7 +1042,15 @@ function OverviewTab({ transactions, month, budgets, categories, hideAmounts, vi
     // độ rộng 1 cột-ngày khi xem trên "app": đủ để 7 ngày gần nhất vừa khít vùng nhìn thấy
     dayColWidth: 46,
   };
-  const txMonth = useMemo(() => transactions.filter((t) => t.date.startsWith(month)), [transactions, month]);
+  // Loại trừ giao dịch thẻ tín dụng (paymentMethod==="credit") khỏi txMonth — đây là tập giao
+  // dịch nguồn cho TOÀN BỘ số liệu/biểu đồ của tab Tổng quan (Tổng chi tiêu, xếp hạng danh mục,
+  // Ngân sách so với thực chi, Thu/chi theo ngày...). Thẻ tín dụng là tiền vay, không phải tiền
+  // thật, nên không được tự động cộng vào các số liệu "cơ chế cũ" này (xem comment ở
+  // computeCumulativeUnallocated) — thẻ tín dụng có tab/số liệu riêng.
+  const txMonth = useMemo(
+    () => transactions.filter((t) => t.date.startsWith(month) && t.paymentMethod !== "credit"),
+    [transactions, month]
+  );
   const totalIncome = txMonth.filter((t) => t.type === "income").reduce((s, t) => s + t.amount, 0);
   const totalExpense = txMonth.filter((t) => t.type === "expense").reduce((s, t) => s + t.amount, 0);
   // "Tổng thu nhập tháng" hiển thị ở KPI đầu trang = thu nhập THẬT của tháng này CỘNG THÊM số
@@ -1033,13 +1062,11 @@ function OverviewTab({ transactions, month, budgets, categories, hideAmounts, vi
   // có" / "Tiền trong tài khoản" bên dưới (vốn cũng là số lũy kế, không reset theo tháng).
   // Nhờ vậy khi xem một tháng chưa có giao dịch nào (VD tháng tới), KPI này vẫn hiện đúng số
   // tiền thực tế đang có trong ví — thay vì hiện 0đ gây hiểu lầm là "hết tiền".
-  const cumulativeBalance = useMemo(() => {
-    const cutoff = monthEnd(month); // "YYYY-MM-DD" cuối tháng đang lọc
-    return transactions.reduce((sum, t) => {
-      if (t.date > cutoff) return sum; // bỏ qua giao dịch của các tháng SAU tháng đang xem
-      return sum + (t.type === "income" ? t.amount : -t.amount);
-    }, 0);
-  }, [transactions, month]);
+  // Dùng chung computeCumulativeBalanceUpTo (đã loại trừ thẻ tín dụng) — xem comment ở hàm đó.
+  const cumulativeBalance = useMemo(
+    () => computeCumulativeBalanceUpTo(transactions, monthEnd(month)),
+    [transactions, month]
+  );
   const balance = cumulativeBalance;
 
   const mb = budgets[month] || { total: null, categories: {} };
@@ -1850,7 +1877,11 @@ function NodeBox({ children, className = "", style }) {
 }
 
 function CashFlowTab({ transactions, month, budgets, viewMode = "web", hideAmounts, cumulativeUnallocated, carryOverBalance = 0 }) {
-  const txMonth = useMemo(() => transactions.filter((t) => t.date.startsWith(month)), [transactions, month]);
+  // Loại trừ giao dịch thẻ tín dụng khỏi "dòng tiền" — xem comment ở computeCumulativeUnallocated.
+  const txMonth = useMemo(
+    () => transactions.filter((t) => t.date.startsWith(month) && t.paymentMethod !== "credit"),
+    [transactions, month]
+  );
   const totalIncome = txMonth.filter((t) => t.type === "income").reduce((s, t) => s + t.amount, 0);
   const totalExpense = txMonth.filter((t) => t.type === "expense").reduce((s, t) => s + t.amount, 0);
   // Tổng "nguồn tiền vào" hiển thị ở gốc cây = thu nhập thật của tháng này CỘNG số dư mang
@@ -2410,7 +2441,11 @@ function BudgetTab({ budgets, month, categories, transactions, hideAmounts, view
   // tháng riêng cho tab này nữa, tránh gây rối vì có tới 2 nơi lọc tháng cùng lúc.
   const budgetMonth = month;
 
-  const txMonth = useMemo(() => transactions.filter((t) => t.date.startsWith(budgetMonth)), [transactions, budgetMonth]);
+  // Loại trừ giao dịch thẻ tín dụng khỏi ngân sách — xem comment ở computeCumulativeUnallocated.
+  const txMonth = useMemo(
+    () => transactions.filter((t) => t.date.startsWith(budgetMonth) && t.paymentMethod !== "credit"),
+    [transactions, budgetMonth]
+  );
   const totalIncome = useMemo(() => txMonth.filter((t) => t.type === "income").reduce((s, t) => s + t.amount, 0), [txMonth]);
   const txExpenseMonth = useMemo(() => txMonth.filter((t) => t.type === "expense"), [txMonth]);
   const spentByCategory = useMemo(() => {
