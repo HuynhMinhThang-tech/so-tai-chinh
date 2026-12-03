@@ -1075,6 +1075,14 @@ function OverviewTab({ transactions, month, budgets, categories, hideAmounts, vi
     () => getCreditCardStatus(transactions, creditCardSettings, todayISO(), creditLedger),
     [transactions, creditCardSettings, creditLedger]
   );
+  // Số ngày còn lại tới ngày chốt sao kê + hạn thanh toán DỰ KIẾN của kỳ hiện tại (chốt sao kê
+  // + số ngày ân hạn) — hiển thị ở 2 dòng breakdown của thẻ "Phát sinh kỳ này", giống hệt cách
+  // tính ở tab "Thẻ tín dụng" (xem comment "currentDueDate" trong CreditCardTab) để 2 nơi luôn khớp nhau.
+  const creditCloseDays = daysFromToday(creditStatus.current.closingDate);
+  const creditCurrentDueDate = useMemo(() => {
+    const [y, m, d] = creditStatus.current.closingDate.split("-").map(Number);
+    return localISODate(new Date(y, m - 1, d + (creditCardSettings.graceDays || 0)));
+  }, [creditStatus.current.closingDate, creditCardSettings.graceDays]);
 
   const mb = budgets[month] || { total: null, categories: {} };
 
@@ -1255,6 +1263,10 @@ function OverviewTab({ transactions, month, budgets, categories, hideAmounts, vi
           label="Phát sinh kỳ này (chưa chốt)"
           value={mfmt(creditStatus.current.spendThisCycle, hideAmounts)}
           accent={T.sage}
+          breakdown={[
+            { label: "Chốt sao kê", value: `${formatDateVN(creditStatus.current.closingDate)} (${creditCloseDays <= 0 ? "hôm nay" : `còn ${creditCloseDays} ngày`})` },
+            { label: "Hạn thanh toán (dự kiến)", value: formatDateVN(creditCurrentDueDate) },
+          ]}
         />
         <KpiCard
           icon={CreditCard}
