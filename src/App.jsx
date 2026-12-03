@@ -1746,6 +1746,10 @@ function CreditCardTab({
         )}
       </div>
 
+      {/* Form ghi sổ cái + Lịch sử thẻ: 2 cột trên desktop (form trái, lịch sử phải),
+          1 cột xếp chồng trên mobile. items-start để 2 panel không bị kéo giãn bằng
+          nhau theo chiều cao (lịch sử có thể cao/thấp hơn form tuỳ số dòng dữ liệu). */}
+      <div className={`grid gap-4 items-start ${mobile ? "grid-cols-1" : "grid-cols-2"}`}>
       {/* Form ghi sổ cái */}
       <div className="rounded-2xl bg-white p-4">
         <h3 className="text-sm font-medium mb-3" style={{ color: T.ink }}>Ghi nhận trả nợ / hoàn tiền / điều chỉnh</h3>
@@ -1874,6 +1878,7 @@ function CreditCardTab({
             })}
           </div>
         )}
+      </div>
       </div>
 
       <ConfirmModal
