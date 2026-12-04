@@ -77,6 +77,21 @@ git push -u origin main
 
 Từ lần sau, mỗi lần `git push` lên nhánh `main`, Vercel sẽ tự build và deploy lại.
 
+## Cập nhật schema cho tính năng "Thanh toán" thẻ tín dụng
+
+Tính năng nút **"Thanh toán toàn bộ dư nợ"** ở tab Thẻ tín dụng cần thêm 1 cột mới
+trên bảng `fin_transactions` để đánh dấu các khoản quẹt thẻ đã được trả (chỉ đổi
+NHÃN hiển thị ở Nhật ký giao dịch từ "Thẻ tín dụng" sang "Thanh toán chuyển khoản",
+không ảnh hưởng tới các số liệu khác). Vào **SQL Editor** trong Supabase → dán và
+chạy đoạn sau (chỉ cần chạy 1 lần):
+
+```sql
+ALTER TABLE fin_transactions ADD COLUMN IF NOT EXISTS credit_paid boolean NOT NULL DEFAULT false;
+```
+
+Nếu chưa chạy câu lệnh này, nút "Thanh toán" vẫn ghi nhận trả nợ và đưa dư nợ về 0
+bình thường, chỉ riêng bước đổi nhãn hiển thị trong Nhật ký sẽ báo lỗi.
+
 ## Ghi chú
 
 - App có 2 chế độ giao diện (Web / App) và nút ẩn số tiền, y hệt cách hoạt
