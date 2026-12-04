@@ -1616,21 +1616,19 @@ function CreditCardTab({
   const shortfall = debtTotal - realMoney;
   const canAfford = shortfall <= 0;
 
-  // ---------- Nút "Thanh toán" toàn bộ dư nợ (modal chọn ví nguồn) ----------
+  // ---------- Nút "Thanh toán" dư nợ CUỐI KỲ ----------
+  // Chỉ trả phần đã CHỐT SAO KÊ (lastClosed.amount) — đúng với cách thẻ tín dụng thật hoạt động:
+  // "Phát sinh kỳ này" (chưa chốt) chưa phải là khoản phải trả, nó sẽ TỰ gộp thành dư nợ cuối kỳ
+  // ở lần chốt sao kê tiếp theo. Vì vậy KHÔNG dùng debtTotal (= cuối kỳ + phát sinh) ở đây.
+  // Thẻ tín dụng không có khái niệm "tiền mặt" nên luôn trả bằng chuyển khoản (ví "bank").
+  const payoffAmount = lastClosed.amount;
   const [payModalOpen, setPayModalOpen] = useState(false);
-  const [payWallet, setPayWallet] = useState("bank"); // "bank" | "cash"
   const [payingDebt, setPayingDebt] = useState(false);
-  const payWalletBalance = payWallet === "cash" ? walletBalances?.cash : walletBalances?.bank;
-  const insufficientForPayoff = !!walletBalances && debtTotal > payWalletBalance;
-  const openPayModal = () => {
-    // Mặc định chọn sẵn ví ĐỦ tiền trả hết (ưu tiên tài khoản) để người dùng đỡ phải tự đổi tay.
-    setPayWallet(walletBalances && debtTotal > (walletBalances.bank || 0) && debtTotal <= (walletBalances.cash || 0) ? "cash" : "bank");
-    setPayModalOpen(true);
-  };
+  const insufficientForPayoff = !!walletBalances && payoffAmount > (walletBalances.bank || 0);
   const confirmPayOff = async () => {
-    if (insufficientForPayoff || debtTotal <= 0) return;
+    if (insufficientForPayoff || payoffAmount <= 0) return;
     setPayingDebt(true);
-    await onPayOffCreditCardDebt({ wallet: payWallet });
+    await onPayOffCreditCardDebt();
     setPayingDebt(false);
     setPayModalOpen(false);
   };
@@ -1719,10 +1717,10 @@ function CreditCardTab({
         />
       </div>
 
-      {/* Khả năng thanh toán (7) + Cài đặt thẻ (3) — cùng 1 hàng trên desktop, xếp chồng trên mobile. */}
+      {/* Khả năng thanh toán (6) + Cài đặt thẻ (4) — cùng 1 hàng trên desktop, xếp chồng trên mobile. */}
       <div className={`grid gap-4 items-start ${mobile ? "grid-cols-1" : "grid-cols-10"}`}>
       {/* Khả năng thanh toán */}
-      <div className={`rounded-2xl bg-white p-4 ${mobile ? "" : "col-span-7"}`} style={{ borderLeft: `3px solid ${canAfford ? T.green : T.rust}` }}>
+      <div className={`rounded-2xl bg-white p-4 ${mobile ? "" : "col-span-6"}`} style={{ borderLeft: `3px solid ${canAfford ? T.green : T.rust}` }}>
         <h3 className="text-sm font-medium mb-3 flex items-center gap-2" style={{ color: T.ink }}>
           <AlertTriangle size={14} style={{ color: canAfford ? T.green : T.rust }} /> Khả năng thanh toán
         </h3>
@@ -1759,20 +1757,20 @@ function CreditCardTab({
           })}
         </div>
 
-        {debtTotal > 0 && (
+        {payoffAmount > 0 && (
           <button
             type="button"
-            onClick={openPayModal}
+            onClick={() => setPayModalOpen(true)}
             className="w-full mt-3.5 rounded-lg text-white text-sm font-medium py-2 flex items-center justify-center gap-1.5"
             style={{ background: T.inkSolid }}
           >
-            <Check size={13} /> Thanh toán toàn bộ dư nợ
+            <Check size={13} /> Thanh toán dư nợ cuối kỳ ({mfmt(payoffAmount, hideAmounts)})
           </button>
         )}
       </div>
 
       {/* Cài đặt thẻ */}
-      <div className={`rounded-2xl bg-white p-4 ${mobile ? "" : "col-span-3"}`}>
+      <div className={`rounded-2xl bg-white p-4 ${mobile ? "" : "col-span-4"}`}>
         <div className="flex items-center justify-between mb-3">
           <div className="flex items-center gap-2">
             <CreditCard size={15} style={{ color: T.sage }} />
@@ -1973,9 +1971,10 @@ function CreditCardTab({
         onCancel={() => setConfirmDeleteLedgerId(null)}
       />
 
-      {/* Modal "Thanh toán toàn bộ dư nợ" — chọn ví nguồn (Tài khoản/Tiền mặt), trả ĐÚNG BẰNG
-          "debtTotal" hiện tại trong 1 lần. Dùng khuôn modal giống ConfirmModal nhưng có thêm
-          phần chọn ví + cảnh báo thiếu số dư, nên dựng riêng thay vì tái dùng ConfirmModal. */}
+      {/* Modal "Thanh toán dư nợ cuối kỳ" — luôn trả bằng chuyển khoản (thẻ tín dụng không có
+          khái niệm tiền mặt), trả ĐÚNG BẰNG "payoffAmount" (= dư nợ cuối kỳ đã chốt sao kê, KHÔNG
+          gồm phát sinh kỳ này) trong 1 lần. Dùng khuôn modal giống ConfirmModal nhưng có thêm
+          cảnh báo thiếu số dư, nên dựng riêng thay vì tái dùng ConfirmModal. */}
       {payModalOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center p-4"
@@ -1987,27 +1986,18 @@ function CreditCardTab({
             style={{ boxShadow: "0 16px 40px rgba(32,38,31,0.25)" }}
             onClick={(e) => e.stopPropagation()}
           >
-            <h3 className="text-sm font-semibold mb-2 ff-serif" style={{ color: T.ink, fontSize: 16 }}>Thanh toán toàn bộ dư nợ</h3>
+            <h3 className="text-sm font-semibold mb-2 ff-serif" style={{ color: T.ink, fontSize: 16 }}>Thanh toán dư nợ cuối kỳ</h3>
             <p className="text-sm mb-3 leading-relaxed" style={{ color: T.muted }}>
-              Trả hết <span className="font-semibold ff-mono" style={{ color: T.ink }}>{mfmt(debtTotal, hideAmounts)}</span> dư nợ thẻ tín dụng
-              ngay hôm nay. Mọi giao dịch quẹt thẻ sẽ chuyển sang trạng thái "Thanh toán chuyển khoản" trong Nhật ký giao dịch.
+              Trả hết <span className="font-semibold ff-mono" style={{ color: T.ink }}>{mfmt(payoffAmount, hideAmounts)}</span> dư nợ cuối kỳ (phần
+              đã chốt sao kê) bằng chuyển khoản ngay hôm nay. Phát sinh của kỳ hiện tại (chưa chốt) sẽ không bị ảnh hưởng. Các giao dịch
+              quẹt thẻ thuộc kỳ này sẽ chuyển sang trạng thái "Thanh toán chuyển khoản" trong Nhật ký giao dịch.
             </p>
-            <label className="text-xs mb-1 block" style={{ color: T.muted }}>Trả từ</label>
-            <div className="flex rounded-lg overflow-hidden text-xs mb-1" style={{ border: `1px solid ${T.border}` }}>
-              <button type="button" onClick={() => setPayWallet("bank")}
-                className="flex-1 py-2 font-medium transition-colors flex items-center justify-center gap-1"
-                style={payWallet === "bank" ? { background: T.inkSolid, color: "#fff" } : { background: T.card, color: T.muted }}>
-                <Landmark size={12} /> Tài khoản
-              </button>
-              <button type="button" onClick={() => setPayWallet("cash")}
-                className="flex-1 py-2 font-medium transition-colors flex items-center justify-center gap-1"
-                style={payWallet === "cash" ? { background: T.inkSolid, color: "#fff" } : { background: T.card, color: T.muted }}>
-                <Banknote size={12} /> Tiền mặt
-              </button>
+            <div className="flex items-center gap-1.5 text-xs mb-1 rounded-lg px-3 py-2" style={{ background: T.greenSoft, color: T.green }}>
+              <Landmark size={12} /> Trả từ Tài khoản ngân hàng (chuyển khoản)
             </div>
             {insufficientForPayoff && (
-              <p className="text-[11px] mb-3" style={{ color: T.rust }}>
-                {payWallet === "cash" ? "Ví tiền mặt" : "Tài khoản ngân hàng"} không đủ số dư — hiện chỉ còn {mfmt(payWalletBalance, hideAmounts)}.
+              <p className="text-[11px] mb-3 mt-1" style={{ color: T.rust }}>
+                Tài khoản ngân hàng không đủ số dư — hiện chỉ còn {mfmt(walletBalances?.bank ?? 0, hideAmounts)}.
               </p>
             )}
             <div className={`flex justify-end gap-2 ${insufficientForPayoff ? "" : "mt-4"}`}>
@@ -4794,38 +4784,42 @@ export default function App() {
     setCreditLedger((prev) => [mapCreditLedgerRow(data), ...prev]);
   };
 
-  // ---------- "Thanh toán" toàn bộ dư nợ thẻ tín dụng (nút ở "Khả năng thanh toán") ----------
-  // Khác với "Trả nợ" (người dùng tự gõ số tiền bất kỳ), nút này trả HẾT dư nợ hiện tại trong
-  // đúng 1 lần bấm. Gồm 2 bước:
-  //   1) Ghi 1 bản ghi "payment" vào sổ cái (fin_credit_card_ledger) với amount = TOÀN BỘ dư nợ
-  //      — cơ chế y hệt "Trả nợ" đã có sẵn (xem addCreditLedgerEntry/walletBalances): rút tiền
-  //      THẬT khỏi ví cash/bank ĐÚNG VÀO HÔM NAY, và tự động làm "Dư nợ hiện tại" về 0 (vì
-  //      computeCreditDebt = tổng quẹt thẻ − tổng đã trả, nên trả đủ = dư nợ về 0).
-  //   2) Đánh dấu credit_paid=true cho MỌI giao dịch quẹt thẻ (fin_transactions, paymentMethod
-  //      ="credit") đang CHƯA đánh dấu — CHỈ để đổi NHÃN hiển thị ở "Nhật ký giao dịch" (từ "Thẻ
-  //      tín dụng" sang "Thanh toán chuyển khoản"), KHÔNG đổi paymentMethod — nên "Lịch sử thẻ
-  //      tín dụng" ở tab này (lọc theo paymentMethod==="credit") không hề bị ảnh hưởng, và
-  //      walletBalances/Tổng chi tiêu các tháng cũ cũng không bị tính trùng lần 2 (tiền chỉ được
-  //      trừ đúng 1 lần, ở bước 1, vào đúng ngày hôm nay — không lùi về ngày giao dịch gốc).
+  // ---------- "Thanh toán" dư nợ CUỐI KỲ thẻ tín dụng (nút ở "Khả năng thanh toán") ----------
+  // Khác với "Trả nợ" (người dùng tự gõ số tiền bất kỳ), nút này trả đúng phần dư nợ ĐÃ CHỐT SAO
+  // KÊ (lastClosed.amount) trong 1 lần bấm — KHÔNG đụng tới "phát sinh kỳ này" (chưa chốt), vì
+  // phần đó chưa tới hạn trả, sẽ tự gộp thành dư nợ cuối kỳ ở lần chốt sao kê kế tiếp. Gồm 2 bước:
+  //   1) Ghi 1 bản ghi "payment" vào sổ cái (fin_credit_card_ledger), luôn wallet="bank" (thẻ tín
+  //      dụng không có khái niệm tiền mặt) — cơ chế y hệt "Trả nợ" đã có sẵn (xem
+  //      addCreditLedgerEntry/walletBalances): rút tiền THẬT khỏi tài khoản ngân hàng ĐÚNG VÀO HÔM
+  //      NAY, và tự động làm dư nợ cuối kỳ về 0 (vì computeCreditDebt = tổng quẹt thẻ − tổng đã
+  //      trả, nên trả đủ phần đã chốt = phần đó về 0).
+  //   2) Đánh dấu credit_paid=true cho các giao dịch quẹt thẻ (fin_transactions, paymentMethod
+  //      ="credit") THUỘC kỳ đã chốt (ngày < ngày bắt đầu kỳ hiện tại, current.start) và đang CHƯA
+  //      đánh dấu — CHỈ để đổi NHÃN hiển thị ở "Nhật ký giao dịch" (từ "Thẻ tín dụng" sang "Thanh
+  //      toán chuyển khoản"), KHÔNG đổi paymentMethod — nên "Lịch sử thẻ tín dụng" ở tab này (lọc
+  //      theo paymentMethod==="credit") không hề bị ảnh hưởng, và walletBalances/Tổng chi tiêu các
+  //      tháng cũ cũng không bị tính trùng lần 2 (tiền chỉ được trừ đúng 1 lần, ở bước 1, vào đúng
+  //      ngày hôm nay — không lùi về ngày giao dịch gốc). Giao dịch của kỳ hiện tại (chưa chốt)
+  //      KHÔNG bị đánh dấu — đúng với việc chúng chưa được trả.
   // Yêu cầu cột "credit_paid" (boolean) đã có trên bảng fin_transactions — xem README mục
   // "Cập nhật schema cho tính năng Thanh toán thẻ".
-  const payOffCreditCardDebt = async ({ wallet }) => {
+  const payOffCreditCardDebt = async () => {
     const today = todayISO();
-    const amount = computeCreditDebt(transactions, creditLedger, today, null);
+    const status = getCreditCardStatus(transactions, creditCardSettings, today, creditLedger);
+    const amount = status.lastClosed.amount;
     if (amount <= 0) return;
-    const sourceBalance = wallet === "cash" ? walletBalances.cash : walletBalances.bank;
-    if (amount > sourceBalance) {
-      alert(`${wallet === "cash" ? "Ví tiền mặt" : "Tài khoản ngân hàng"} không đủ số dư để thanh toán toàn bộ dư nợ thẻ tín dụng.`);
+    if (amount > walletBalances.bank) {
+      alert("Tài khoản ngân hàng không đủ số dư để thanh toán dư nợ cuối kỳ.");
       return;
     }
     if (!supabase) { setLoadError("Chưa cấu hình Supabase — không thể lưu bản ghi này."); return; }
-    const payload = { type: "payment", date: today, amount, wallet, note: "Thanh toán toàn bộ dư nợ thẻ tín dụng" };
+    const payload = { type: "payment", date: today, amount, wallet: "bank", note: "Thanh toán dư nợ cuối kỳ" };
     const { data: ledgerRow, error: ledgerErr } = await supabase.from("fin_credit_card_ledger").insert(payload).select().single();
     if (ledgerErr) { setLoadError(ledgerErr.message); return; }
     setCreditLedger((prev) => [mapCreditLedgerRow(ledgerRow), ...prev]);
 
     const unpaidIds = transactions
-      .filter((t) => t.paymentMethod === "credit" && t.type === "expense" && !t.creditPaid)
+      .filter((t) => t.paymentMethod === "credit" && t.type === "expense" && !t.creditPaid && t.date < status.current.start)
       .map((t) => t.id);
     if (unpaidIds.length > 0) {
       const { error: updErr } = await supabase.from("fin_transactions").update({ credit_paid: true }).in("id", unpaidIds);
