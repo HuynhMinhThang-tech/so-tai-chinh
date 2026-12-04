@@ -1625,8 +1625,13 @@ function CreditCardTab({
   const [payModalOpen, setPayModalOpen] = useState(false);
   const [payingDebt, setPayingDebt] = useState(false);
   const insufficientForPayoff = !!walletBalances && payoffAmount > (walletBalances.bank || 0);
+  // Nút LUÔN hiển thị, nhưng chỉ bấm được (canPayOff) khi đủ CẢ 2 điều kiện: (1) đã có dư nợ
+  // cuối kỳ cần trả (payoffAmount > 0 — tức "sau thời gian sao kê", vì lastClosed chỉ > 0 một khi
+  // kỳ trước đã thực sự chốt), và (2) tài khoản ngân hàng đủ tiền (!insufficientForPayoff). Thiếu
+  // 1 trong 2, nút hiện ở dạng mờ/khoá kèm dòng giải thích vì sao.
+  const canPayOff = payoffAmount > 0 && !insufficientForPayoff;
   const confirmPayOff = async () => {
-    if (insufficientForPayoff || payoffAmount <= 0) return;
+    if (!canPayOff) return;
     setPayingDebt(true);
     await onPayOffCreditCardDebt();
     setPayingDebt(false);
@@ -1757,15 +1762,22 @@ function CreditCardTab({
           })}
         </div>
 
-        {payoffAmount > 0 && (
-          <button
-            type="button"
-            onClick={() => setPayModalOpen(true)}
-            className="w-full mt-3.5 rounded-lg text-white text-sm font-medium py-2 flex items-center justify-center gap-1.5"
-            style={{ background: T.inkSolid }}
-          >
-            <Check size={13} /> Thanh toán dư nợ cuối kỳ ({mfmt(payoffAmount, hideAmounts)})
-          </button>
+        <button
+          type="button"
+          onClick={() => canPayOff && setPayModalOpen(true)}
+          disabled={!canPayOff}
+          title={!canPayOff ? (payoffAmount <= 0 ? "Chưa có dư nợ cuối kỳ (đã chốt sao kê) cần thanh toán" : "Tài khoản ngân hàng chưa đủ số dư để thanh toán") : undefined}
+          className="w-full mt-3.5 rounded-lg text-sm font-medium py-2 flex items-center justify-center gap-1.5 disabled:cursor-not-allowed"
+          style={canPayOff ? { background: T.inkSolid, color: "#fff" } : { background: T.border, color: T.muted }}
+        >
+          <Check size={13} /> Thanh toán dư nợ cuối kỳ {payoffAmount > 0 ? `(${mfmt(payoffAmount, hideAmounts)})` : ""}
+        </button>
+        {!canPayOff && (
+          <p className="text-[11px] mt-1.5" style={{ color: T.muted }}>
+            {payoffAmount <= 0
+              ? "Chưa tới kỳ chốt sao kê nên chưa có dư nợ cuối kỳ cần thanh toán."
+              : `Tài khoản ngân hàng chưa đủ số dư — hiện chỉ còn ${mfmt(walletBalances?.bank ?? 0, hideAmounts)}, cần ${mfmt(payoffAmount, hideAmounts)}.`}
+          </p>
         )}
       </div>
 
