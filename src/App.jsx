@@ -1722,8 +1722,10 @@ function CreditCardTab({
         />
       </div>
 
-      {/* Khả năng thanh toán (6) + Cài đặt thẻ (4) — cùng 1 hàng trên desktop, xếp chồng trên mobile. */}
-      <div className={`grid gap-4 items-start ${mobile ? "grid-cols-1" : "grid-cols-10"}`}>
+      {/* Khả năng thanh toán (6) + Cài đặt thẻ (4) — cùng 1 hàng trên desktop, cao bằng nhau
+          (items-stretch, mặc định của grid) thay vì mỗi panel tự co theo nội dung riêng; xếp
+          chồng (mỗi panel cao tự nhiên) trên mobile. */}
+      <div className={`grid gap-4 ${mobile ? "grid-cols-1" : "grid-cols-10 items-stretch"}`}>
       {/* Khả năng thanh toán */}
       <div className={`rounded-2xl bg-white p-4 ${mobile ? "" : "col-span-6"}`} style={{ borderLeft: `3px solid ${canAfford ? T.green : T.rust}` }}>
         <h3 className="text-sm font-medium mb-3 flex items-center gap-2" style={{ color: T.ink }}>
