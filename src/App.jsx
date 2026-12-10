@@ -1917,8 +1917,8 @@ function CreditCardTab({
           Trên desktop, cột phải được "ghim" bằng đúng chiều cao cột trái (inner absolute) và danh
           sách bên trong tự cuộn — giống Nhật ký ở tab Ghi chép thu chi; trên mobile xếp chồng và
           danh sách có chiều cao tối đa cố định rồi cuộn. */}
-      <div className={`grid gap-4 ${mobile ? "grid-cols-1" : "grid-cols-2 items-stretch"}`}>
-        <div className="space-y-4 min-w-0">
+      <div className={`grid gap-4 ${mobile ? "grid-cols-1" : "grid-cols-10 items-stretch"}`}>
+        <div className={`space-y-4 min-w-0 ${mobile ? "" : "col-span-4"}`}>
           {/* Cài đặt thẻ */}
           <div className="rounded-2xl bg-white p-4">
             <div className="flex items-center justify-between mb-3">
@@ -2120,7 +2120,7 @@ function CreditCardTab({
         </div>
 
         {/* Lịch sử thẻ tín dụng */}
-        <div className={mobile ? "min-w-0" : "relative min-w-0 min-h-[520px]"}>
+        <div className={mobile ? "min-w-0" : "relative min-w-0 min-h-[520px] col-span-6"}>
           <div className={`rounded-2xl bg-white overflow-hidden ${mobile ? "" : "absolute inset-0 flex flex-col"}`}>
             <div className="p-4 shrink-0" style={{ borderBottom: `1px solid ${T.border}` }}>
               <div className="flex items-center justify-between gap-2 mb-3">
@@ -2156,8 +2156,8 @@ function CreditCardTab({
                   </button>
                 )}
               </div>
-              <div className={`flex gap-2 ${mobile ? "flex-col" : "items-center justify-between flex-wrap"}`}>
-              <div className={`inline-flex rounded-full p-0.5 gap-0.5 ${mobile ? "w-full" : ""}`} style={{ background: T.border }}>
+              <div className={`flex gap-2 ${mobile ? "flex-col" : "items-center justify-between flex-nowrap"}`}>
+              <div className={`inline-flex rounded-full p-0.5 gap-0.5 ${mobile ? "w-full" : "shrink-0"}`} style={{ background: T.border }}>
                 {[
                   { key: "all", label: "Tất cả" },
                   { key: "charge", label: "Quẹt thẻ" },
@@ -2168,7 +2168,7 @@ function CreditCardTab({
                     key={opt.key}
                     type="button"
                     onClick={() => setHistType(opt.key)}
-                    className={`text-xs font-semibold px-2.5 py-1.5 rounded-full whitespace-nowrap ${mobile ? "flex-1" : ""}`}
+                    className={`font-semibold py-1.5 rounded-full whitespace-nowrap ${mobile ? "text-xs px-2.5 flex-1" : "text-[11.5px] px-2"}`}
                     style={{
                       border: "none", cursor: "pointer",
                       background: histType === opt.key ? T.inkSolid : "transparent",
@@ -2179,15 +2179,15 @@ function CreditCardTab({
                   </button>
                 ))}
               </div>
-              <div className={`flex items-center gap-1.5 text-xs ${mobile ? "w-full" : ""}`} style={{ color: T.muted }}>
+              <div className={`flex items-center text-xs ${mobile ? "w-full gap-1.5" : "shrink-0 gap-1 text-[11.5px]"}`} style={{ color: T.muted }}>
                 <span className="shrink-0">Từ</span>
                 <DateInputVN
                   value={histFrom}
                   min={`${month}-01`}
                   max={histTo || histMaxDate}
                   onChange={(e) => setHistFrom(e.target.value > histMaxDate ? histMaxDate : e.target.value)}
-                  wrapperClassName={mobile ? "flex-1 min-w-0" : "w-[118px]"}
-                  fieldClassName="w-full rounded-lg border px-2 py-1 text-xs focus:outline-none"
+                  wrapperClassName={mobile ? "flex-1 min-w-0" : "w-[104px]"}
+                  fieldClassName={`w-full rounded-lg border py-1 focus:outline-none ${mobile ? "px-2 text-xs" : "px-1.5 text-[11.5px]"}`}
                   style={fieldStyle}
                 />
                 <span className="shrink-0">đến</span>
@@ -2196,8 +2196,8 @@ function CreditCardTab({
                   min={histFrom || `${month}-01`}
                   max={histMaxDate}
                   onChange={(e) => setHistTo(e.target.value > histMaxDate ? histMaxDate : e.target.value)}
-                  wrapperClassName={mobile ? "flex-1 min-w-0" : "w-[118px]"}
-                  fieldClassName="w-full rounded-lg border px-2 py-1 text-xs focus:outline-none"
+                  wrapperClassName={mobile ? "flex-1 min-w-0" : "w-[104px]"}
+                  fieldClassName={`w-full rounded-lg border py-1 focus:outline-none ${mobile ? "px-2 text-xs" : "px-1.5 text-[11.5px]"}`}
                   style={fieldStyle}
                 />
               </div>
