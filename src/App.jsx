@@ -582,11 +582,12 @@ function parseCreditPaymentNote(note) {
     txIds: m ? m[1].split(",").map((x) => x.trim()).filter(Boolean) : [],
   };
 }
-function buildCreditPaymentNote(txs) {
+function buildCreditPaymentNote(txs, extraNote) {
   const names = txs.slice(0, 3).map((t) => (t.subcategory ? `${t.category} · ${t.subcategory}` : t.category));
   const more = txs.length > 3 ? `, +${txs.length - 3} giao dịch khác` : "";
   const head = txs.length === 1 ? "Thanh toán" : `Thanh toán ${txs.length} giao dịch`;
-  return `${head}: ${names.join(", ")}${more} ⟦${txs.map((t) => t.id).join(",")}⟧`;
+  const extra = extraNote ? ` — ${extraNote}` : "";
+  return `${head}: ${names.join(", ")}${more}${extra} ⟦${txs.map((t) => t.id).join(",")}⟧`;
 }
 // Chuẩn hoá chuỗi để tìm kiếm không phân biệt hoa/thường và dấu tiếng Việt.
 function normalizeSearchVN(s) {
@@ -637,12 +638,20 @@ function KpiCard({ icon: Icon, label, value, accent, breakdown, valueClass = "te
       <p className="text-xs mt-0.5" style={{ color: T.muted }}>{label}</p>
       {breakdown && breakdown.length > 0 && (
         <div className="mt-2 pt-2 space-y-0.5" style={{ borderTop: `1px dashed ${T.border}` }}>
-          {breakdown.map((b, i) => (
-            <div key={i} className="flex items-center justify-between text-[11px]">
-              <span style={{ color: T.muted }}>{b.label}</span>
-              <span className="ff-mono" style={{ color: T.ink }}>{b.value}</span>
-            </div>
-          ))}
+          {breakdown.map((b, i) =>
+            b.stacked ? (
+              // Dòng "xếp dọc": nhãn ở trên, giá trị ở dưới — dùng khi giá trị dài, tránh bị xuống dòng lộn xộn.
+              <div key={i} className="text-[11px]">
+                <p style={{ color: T.muted }}>{b.label}</p>
+                <p className="ff-mono" style={{ color: T.ink }}>{b.value}</p>
+              </div>
+            ) : (
+              <div key={i} className="flex items-center justify-between text-[11px]">
+                <span style={{ color: T.muted }}>{b.label}</span>
+                <span className="ff-mono" style={{ color: T.ink }}>{b.value}</span>
+              </div>
+            )
+          )}
         </div>
       )}
     </div>
@@ -1732,6 +1741,7 @@ function CreditCardTab({
 
   // ---------- Chức năng thẻ: Thanh toán (theo từng giao dịch) / Hoàn tiền ----------
   const [fnTab, setFnTab] = useState("pay"); // "pay" | "refund"
+  const isPayMode = fnTab === "pay";
 
   // Giao dịch CÓ THỂ thanh toán = quẹt thẻ thuộc kỳ ĐÃ CHỐT sao kê (ngày < ngày bắt đầu kỳ hiện
   // tại) và chưa được thanh toán. Giao dịch của kỳ đang mở chưa tới ngày chốt nên chưa hiện ở đây.
@@ -1745,6 +1755,7 @@ function CreditCardTab({
   const [selectedIds, setSelectedIds] = useState([]);
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [payDate, setPayDate] = useState(todayISO());
+  const [payNote, setPayNote] = useState("");
   const [confirmPayOpen, setConfirmPayOpen] = useState(false);
   const [paying, setPaying] = useState(false);
   // Chỉ giữ những id còn nằm trong danh sách có thể thanh toán (VD vừa thanh toán xong, hoặc giao
@@ -1760,10 +1771,10 @@ function CreditCardTab({
   const confirmPay = async () => {
     if (!canPay) return;
     setPaying(true);
-    const ok = await onPayCreditTransactions({ txIds: selectedPayable.map((t) => t.id), date: payDate });
+    const ok = await onPayCreditTransactions({ txIds: selectedPayable.map((t) => t.id), date: payDate, note: payNote.trim() });
     setPaying(false);
     setConfirmPayOpen(false);
-    if (ok) { setSelectedIds([]); setDropdownOpen(false); }
+    if (ok) { setSelectedIds([]); setDropdownOpen(false); setPayNote(""); }
   };
 
   // Hoàn tiền: ghi vào SỔ CÁI thẻ (cashback) — giảm dư nợ thẻ, KHÔNG cộng thẳng vào tài khoản.
@@ -1787,6 +1798,7 @@ function CreditCardTab({
   const [histSearch, setHistSearch] = useState("");
   const [histFrom, setHistFrom] = useState("");
   const [histTo, setHistTo] = useState("");
+  const [histType, setHistType] = useState("all"); // "all" | "charge" | "payment" | "cashback"
   const [confirmDeleteLedgerId, setConfirmDeleteLedgerId] = useState(null);
   useEffect(() => { setHistFrom(""); setHistTo(""); setHistSearch(""); }, [month]);
   const histMaxDate = useMemo(() => { const end = monthEnd(month); const today = todayISO(); return end < today ? end : today; }, [month]);
@@ -1815,6 +1827,9 @@ function CreditCardTab({
     () =>
       historyRows.filter((r) => {
         if (!r.date.startsWith(month)) return false;
+        if (histType === "charge" && r.kind !== "charge" && r.kind !== "charge_paid") return false;
+        if (histType === "payment" && r.kind !== "payment") return false;
+        if (histType === "cashback" && r.kind !== "cashback") return false;
         if (histFrom && r.date < histFrom) return false;
         if (histTo && r.date > histTo) return false;
         if (!histSearchNormalized) return true;
@@ -1824,7 +1839,7 @@ function CreditCardTab({
         const amountMatch = histSearchDigits.length > 0 && String(Math.abs(r.amount)).includes(histSearchDigits);
         return textMatch || amountMatch;
       }),
-    [historyRows, month, histFrom, histTo, histSearchNormalized, histSearchDigits]
+    [historyRows, month, histType, histFrom, histTo, histSearchNormalized, histSearchDigits]
   );
 
   const KIND_META = {
@@ -1834,7 +1849,9 @@ function CreditCardTab({
     cashback: { label: "Hoàn tiền", csv: "Hoàn tiền", bg: T.sageSoft, fg: T.sage },
     adjustment: { label: "Điều chỉnh", csv: "Điều chỉnh", bg: T.oliveSoft, fg: T.olive },
   };
-  // Dấu của số tiền trong lịch sử: + làm TĂNG dư nợ (quẹt thẻ, điều chỉnh dương), − làm GIẢM (thanh toán, hoàn tiền...).
+  // r làm TĂNG dư nợ (quẹt thẻ, điều chỉnh dương) hay GIẢM dư nợ (thanh toán, hoàn tiền...).
+  // Dấu HIỂN THỊ tính theo HẠN MỨC khả dụng: tăng dư nợ = trừ hạn mức → "−"; giảm dư nợ = trả lại
+  // hạn mức → "+". (Màu giữ nguyên: đỏ = tăng dư nợ, xanh = giảm dư nợ.)
   const isIncrease = (r) => r.kind === "charge" || r.kind === "charge_paid" || (r.kind === "adjustment" && r.amount >= 0);
 
   // Xuất ĐÚNG danh sách đang hiển thị (đã áp dụng tháng + khoảng ngày + tìm kiếm) ra CSV.
@@ -1845,7 +1862,7 @@ function CreditCardTab({
       r.date,
       KIND_META[r.kind].csv,
       `${r.label || ""}${r.sub ? ` · ${r.sub}` : ""}`,
-      isIncrease(r) ? Math.abs(r.amount) : -Math.abs(r.amount),
+      isIncrease(r) ? -Math.abs(r.amount) : Math.abs(r.amount),
     ]);
     downloadCsv(`lich-su-the-tin-dung_${month}.csv`, header, rows);
   };
@@ -1871,7 +1888,7 @@ function CreditCardTab({
           value={mfmt(current.spendThisCycle, hideAmounts)}
           accent={T.sage}
           breakdown={[
-            { label: "Chốt sao kê", value: `${formatDateVN(current.closingDate)} (${closeDays <= 0 ? "hôm nay" : `còn ${closeDays} ngày`})` },
+            { label: "Chốt sao kê:", value: `${formatDateVN(current.closingDate)} (${closeDays <= 0 ? "hôm nay" : `còn ${closeDays} ngày`})`, stacked: true },
           ]}
           valueClass="text-xl"
         />
@@ -1960,7 +1977,9 @@ function CreditCardTab({
             )}
           </div>
 
-          {/* Chức năng thẻ: Thanh toán (từng giao dịch) / Hoàn tiền — luôn bằng chuyển khoản */}
+          {/* Chức năng thẻ: Thanh toán (từng giao dịch) / Hoàn tiền — luôn bằng chuyển khoản.
+              Giao diện GIỮ NGUYÊN ở cả 2 chế độ (không ẩn/hiện ô nào cho khỏi giật layout): sang
+              chế độ Hoàn tiền thì ô "Thanh toán cho giao dịch nào" chỉ bị KHOÁ (disabled). */}
           <div className="rounded-2xl bg-white p-4">
             <h3 className="text-sm font-medium mb-3" style={{ color: T.ink }}>Chức năng thẻ</h3>
             <div className="flex rounded-lg overflow-hidden text-xs mb-3" style={{ border: `1px solid ${T.border}` }}>
@@ -1976,124 +1995,127 @@ function CreditCardTab({
               ))}
             </div>
 
-            {fnTab === "pay" ? (
-              <div className="space-y-2.5">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (isPayMode) { if (canPay) setConfirmPayOpen(true); } else submitRefund(e);
+              }}
+              className="space-y-2.5"
+            >
+              {/* Thanh thông tin: thanh toán trừ từ tài khoản ngân hàng; hoàn tiền cộng vào thẻ (giảm dư nợ) */}
+              {isPayMode ? (
                 <div className="flex items-center justify-between gap-2 text-xs rounded-lg px-3 py-2" style={{ background: T.greenSoft, color: T.green }}>
                   <span className="flex items-center gap-1.5"><Landmark size={12} /> Trả bằng chuyển khoản</span>
                   <span className="ff-mono font-semibold">{mfmt(bankBalance, hideAmounts)}</span>
                 </div>
+              ) : (
+                <div className="flex items-center justify-between gap-2 text-xs rounded-lg px-3 py-2" style={{ background: T.sageSoft, color: T.sage }}>
+                  <span className="flex items-center gap-1.5"><CreditCard size={12} /> Hoàn vào thẻ tín dụng</span>
+                  <span className="ff-mono font-semibold">Dư nợ {mfmt(debtTotal, hideAmounts)}</span>
+                </div>
+              )}
 
-                <div>
-                  <label className="text-xs mb-1 block" style={{ color: T.muted }}>Thanh toán cho giao dịch nào</label>
-                  <button
-                    type="button"
-                    onClick={() => payableTx.length > 0 && setDropdownOpen((o) => !o)}
-                    disabled={payableTx.length === 0}
-                    className="w-full flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-sm text-left disabled:cursor-not-allowed disabled:opacity-60"
-                    style={fieldStyle}
-                  >
-                    <span className="truncate">
-                      {payableTx.length === 0
+              <div>
+                <label className="text-xs mb-1 block" style={{ color: T.muted }}>Thanh toán cho giao dịch nào</label>
+                <button
+                  type="button"
+                  onClick={() => isPayMode && payableTx.length > 0 && setDropdownOpen((o) => !o)}
+                  disabled={!isPayMode || payableTx.length === 0}
+                  className="w-full flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-sm text-left disabled:cursor-not-allowed disabled:opacity-60"
+                  style={fieldStyle}
+                >
+                  <span className="truncate">
+                    {!isPayMode
+                      ? "Không áp dụng khi hoàn tiền"
+                      : payableTx.length === 0
                         ? "Chưa có giao dịch cần thanh toán"
                         : selectedPayable.length === 0
                           ? `Chọn giao dịch (${payableTx.length} chưa thanh toán)`
                           : `Đã chọn ${selectedPayable.length}/${payableTx.length} giao dịch`}
-                    </span>
-                    <ChevronDown size={14} style={{ color: T.muted, transform: dropdownOpen ? "rotate(180deg)" : undefined }} />
-                  </button>
-                  {dropdownOpen && payableTx.length > 0 && (
-                    <div className="mt-1 rounded-lg border overflow-hidden" style={{ borderColor: T.border, background: T.card }}>
-                      <label className="flex items-center gap-2.5 px-3 py-2 text-xs font-semibold cursor-pointer" style={{ color: T.ink, borderBottom: `1px solid ${T.border}` }}>
-                        <input type="checkbox" checked={allSelected} onChange={toggleAll} style={{ accentColor: T.inkSolid }} />
-                        Chọn tất cả ({payableTx.length})
-                      </label>
-                      <div className="max-h-56 overflow-y-auto">
-                        {payableTx.map((t, idx) => (
-                          <label key={t.id} className="flex items-center gap-2.5 px-3 py-2 cursor-pointer"
-                            style={idx !== payableTx.length - 1 ? { borderBottom: `1px solid ${T.border}` } : undefined}>
-                            <input type="checkbox" checked={selectedIds.includes(t.id)} onChange={() => toggleSelected(t.id)} style={{ accentColor: T.inkSolid }} />
-                            <span className="min-w-0 flex-1">
-                              <span className="block text-sm truncate" style={{ color: T.ink }}>{t.category}{t.subcategory ? ` · ${t.subcategory}` : ""}</span>
-                              <span className="block text-[11px]" style={{ color: T.muted }}>{formatDateVN(t.date)}</span>
-                            </span>
-                            <span className="text-sm font-semibold ff-mono shrink-0" style={{ color: T.rust }}>{mfmt(t.amount, hideAmounts)}</span>
-                          </label>
-                        ))}
-                      </div>
+                  </span>
+                  <ChevronDown size={14} style={{ color: T.muted, transform: isPayMode && dropdownOpen ? "rotate(180deg)" : undefined }} />
+                </button>
+                {isPayMode && dropdownOpen && payableTx.length > 0 && (
+                  <div className="mt-1 rounded-lg border overflow-hidden" style={{ borderColor: T.border, background: T.card }}>
+                    <label className="flex items-center gap-2.5 px-3 py-2 text-xs font-semibold cursor-pointer" style={{ color: T.ink, borderBottom: `1px solid ${T.border}` }}>
+                      <input type="checkbox" checked={allSelected} onChange={toggleAll} style={{ accentColor: T.inkSolid }} />
+                      Chọn tất cả ({payableTx.length})
+                    </label>
+                    <div className="max-h-56 overflow-y-auto">
+                      {payableTx.map((t, idx) => (
+                        <label key={t.id} className="flex items-center gap-2.5 px-3 py-2 cursor-pointer"
+                          style={idx !== payableTx.length - 1 ? { borderBottom: `1px solid ${T.border}` } : undefined}>
+                          <input type="checkbox" checked={selectedIds.includes(t.id)} onChange={() => toggleSelected(t.id)} style={{ accentColor: T.inkSolid }} />
+                          <span className="min-w-0 flex-1">
+                            <span className="block text-sm truncate" style={{ color: T.ink }}>{t.category}{t.subcategory ? ` · ${t.subcategory}` : ""}</span>
+                            <span className="block text-[11px]" style={{ color: T.muted }}>{formatDateVN(t.date)}</span>
+                          </span>
+                          <span className="text-sm font-semibold ff-mono shrink-0" style={{ color: T.rust }}>{mfmt(t.amount, hideAmounts)}</span>
+                        </label>
+                      ))}
                     </div>
-                  )}
-                  {payableTx.length === 0 && (
-                    <p className="text-[11px] mt-1.5" style={{ color: T.muted }}>
-                      Chỉ thanh toán được các giao dịch của kỳ đã chốt sao kê. Giao dịch kỳ hiện tại sẽ thanh toán được sau ngày chốt {formatDateVN(current.closingDate)}.
-                    </p>
-                  )}
-                </div>
+                  </div>
+                )}
+              </div>
 
-                <div>
-                  <label className="text-xs mb-1 block" style={{ color: T.muted }}>Ngày thanh toán</label>
+              <div>
+                <label className="text-xs mb-1 block" style={{ color: T.muted }}>{isPayMode ? "Ngày thanh toán" : "Ngày hoàn tiền"}</label>
+                {isPayMode ? (
                   <DateInputVN value={payDate} onChange={(e) => setPayDate(e.target.value)} min={lastClosed.end} max={todayISO()}
                     wrapperClassName="w-full" fieldClassName="w-full rounded-lg border px-3 py-2 text-sm focus:outline-none" style={fieldStyle} />
-                  {!payDateValid && (
-                    <p className="text-[11px] mt-1" style={{ color: T.rust }}>
-                      Ngày thanh toán phải từ ngày chốt sao kê ({formatDateVN(lastClosed.end)}) đến hôm nay.
-                    </p>
-                  )}
-                </div>
+                ) : (
+                  <DateInputVN value={refundDate} onChange={(e) => setRefundDate(e.target.value)} max={todayISO()}
+                    wrapperClassName="w-full" fieldClassName="w-full rounded-lg border px-3 py-2 text-sm focus:outline-none" style={fieldStyle} />
+                )}
+                {isPayMode && !payDateValid && (
+                  <p className="text-[11px] mt-1" style={{ color: T.rust }}>
+                    Ngày thanh toán phải từ ngày chốt sao kê ({formatDateVN(lastClosed.end)}) đến hôm nay.
+                  </p>
+                )}
+              </div>
 
+              {/* Ô số tiền: thanh toán = tổng tự cộng từ các giao dịch đã chọn (chỉ đọc);
+                  hoàn tiền = ô nhập số tiền — cùng vị trí, cùng kích thước. */}
+              {isPayMode ? (
                 <div className="flex items-center justify-between text-sm rounded-lg px-3 py-2" style={{ background: T.card, border: `1px solid ${T.border}` }}>
                   <span style={{ color: T.muted }}>Tổng thanh toán{selectedPayable.length > 0 ? ` (${selectedPayable.length} giao dịch)` : ""}</span>
                   <span className="font-semibold ff-mono" style={{ color: T.ink }}>{mfmt(payTotal, hideAmounts)}</span>
                 </div>
-
-                {insufficientForPay && (
-                  <p className="text-[11px]" style={{ color: T.rust }}>
-                    Tài khoản ngân hàng không đủ số dư — hiện chỉ còn {mfmt(bankBalance, hideAmounts)}, cần {mfmt(payTotal, hideAmounts)}.
-                  </p>
-                )}
-
-                <button
-                  type="button"
-                  onClick={() => canPay && setConfirmPayOpen(true)}
-                  disabled={!canPay}
-                  className="w-full rounded-lg text-white text-sm font-medium py-2 flex items-center justify-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed"
-                  style={{ background: T.inkSolid }}
-                >
-                  <Check size={13} /> Thanh toán
-                </button>
-              </div>
-            ) : (
-              <form onSubmit={submitRefund} className="space-y-2.5">
-                <p className="text-[11px] leading-relaxed" style={{ color: T.muted }}>
-                  Khoản hoàn tiền được cộng vào thẻ tín dụng (giảm dư nợ thẻ), không cộng thẳng vào tài khoản ngân hàng.
-                </p>
-                <div className={`grid gap-2.5 ${mobile ? "grid-cols-1" : "grid-cols-2"}`}>
-                  <div>
-                    <label className="text-xs mb-1 block" style={{ color: T.muted }}>Ngày</label>
-                    <DateInputVN value={refundDate} onChange={(e) => setRefundDate(e.target.value)} max={todayISO()}
-                      wrapperClassName="w-full" fieldClassName="w-full rounded-lg border px-3 py-2 text-sm focus:outline-none" style={fieldStyle} />
-                  </div>
-                  <div>
-                    <label className="text-xs mb-1 block" style={{ color: T.muted }}>Số tiền hoàn</label>
-                    <div className="relative">
-                      <input type="text" inputMode="numeric" value={formatAmount(refundAmount)}
-                        onChange={(e) => setRefundAmount(digitsOnly(e.target.value))}
-                        placeholder="0" className="w-full rounded-lg border pl-3 pr-9 py-2 text-sm focus:outline-none" style={fieldStyle} />
-                      <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs" style={{ color: T.muted }}>đ</span>
-                    </div>
-                  </div>
+              ) : (
+                <div className="relative">
+                  <input type="text" inputMode="numeric" value={formatAmount(refundAmount)}
+                    onChange={(e) => setRefundAmount(digitsOnly(e.target.value))}
+                    placeholder="Số tiền hoàn" className="w-full rounded-lg border pl-3 pr-9 py-2 text-sm focus:outline-none" style={fieldStyle} />
+                  <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs" style={{ color: T.muted }}>đ</span>
                 </div>
-                <div>
-                  <label className="text-xs mb-1 block" style={{ color: T.muted }}>Ghi chú (tuỳ chọn)</label>
+              )}
+
+              <div>
+                <label className="text-xs mb-1 block" style={{ color: T.muted }}>Ghi chú (tuỳ chọn)</label>
+                {isPayMode ? (
+                  <input type="text" value={payNote} onChange={(e) => setPayNote(e.target.value)}
+                    placeholder="VD: Trả qua app ngân hàng..." className="w-full rounded-lg border px-3 py-2 text-sm focus:outline-none" style={fieldStyle} />
+                ) : (
                   <input type="text" value={refundNote} onChange={(e) => setRefundNote(e.target.value)}
                     placeholder="VD: Hoàn tiền mua sắm Shopee..." className="w-full rounded-lg border px-3 py-2 text-sm focus:outline-none" style={fieldStyle} />
-                </div>
-                <button type="submit" disabled={!canRefund}
-                  className="w-full rounded-lg text-white text-sm font-medium py-2 flex items-center justify-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed"
-                  style={{ background: T.inkSolid }}>
-                  <Check size={13} /> Ghi nhận hoàn tiền
-                </button>
-              </form>
-            )}
+                )}
+              </div>
+
+              {isPayMode && insufficientForPay && (
+                <p className="text-[11px]" style={{ color: T.rust }}>
+                  Tài khoản ngân hàng không đủ số dư — hiện chỉ còn {mfmt(bankBalance, hideAmounts)}, cần {mfmt(payTotal, hideAmounts)}.
+                </p>
+              )}
+
+              <button
+                type="submit"
+                disabled={isPayMode ? !canPay : !canRefund}
+                className="w-full rounded-lg text-white text-sm font-medium py-2 flex items-center justify-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed"
+                style={{ background: T.inkSolid }}
+              >
+                <Check size={13} /> {isPayMode ? "Thanh toán" : "Ghi nhận hoàn tiền"}
+              </button>
+            </form>
           </div>
         </div>
 
@@ -2134,6 +2156,29 @@ function CreditCardTab({
                   </button>
                 )}
               </div>
+              <div className={`flex gap-2 ${mobile ? "flex-col" : "items-center justify-between flex-wrap"}`}>
+              <div className={`inline-flex rounded-full p-0.5 gap-0.5 ${mobile ? "w-full" : ""}`} style={{ background: T.border }}>
+                {[
+                  { key: "all", label: "Tất cả" },
+                  { key: "charge", label: "Quẹt thẻ" },
+                  { key: "payment", label: "Thanh toán" },
+                  { key: "cashback", label: "Hoàn tiền" },
+                ].map((opt) => (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    onClick={() => setHistType(opt.key)}
+                    className={`text-xs font-semibold px-2.5 py-1.5 rounded-full whitespace-nowrap ${mobile ? "flex-1" : ""}`}
+                    style={{
+                      border: "none", cursor: "pointer",
+                      background: histType === opt.key ? T.inkSolid : "transparent",
+                      color: histType === opt.key ? "#fff" : T.muted,
+                    }}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
               <div className={`flex items-center gap-1.5 text-xs ${mobile ? "w-full" : ""}`} style={{ color: T.muted }}>
                 <span className="shrink-0">Từ</span>
                 <DateInputVN
@@ -2155,6 +2200,7 @@ function CreditCardTab({
                   fieldClassName="w-full rounded-lg border px-2 py-1 text-xs focus:outline-none"
                   style={fieldStyle}
                 />
+              </div>
               </div>
             </div>
 
@@ -2188,7 +2234,7 @@ function CreditCardTab({
                         {meta.label}
                       </span>
                       <p className="text-sm font-semibold shrink-0 ff-mono" style={{ color: amountColor }}>
-                        {increase ? "+" : "−"}{mfmt(Math.abs(r.amount), hideAmounts)}
+                        {increase ? "−" : "+"}{mfmt(Math.abs(r.amount), hideAmounts)}
                       </p>
                       <div className="w-7 h-7 shrink-0 flex items-center justify-center">
                         {canDelete && (
@@ -5000,7 +5046,7 @@ export default function App() {
   //      toán chuyển khoản" và loại chúng khỏi danh sách "cần thanh toán". KHÔNG đổi paymentMethod
   //      gốc nên tiền chỉ bị trừ đúng 1 lần (ở bước 1), không lùi về ngày giao dịch gốc.
   // Trả về true nếu thành công. Yêu cầu cột "credit_paid" (boolean) trên fin_transactions.
-  const payCreditTransactions = async ({ txIds, date }) => {
+  const payCreditTransactions = async ({ txIds, date, note }) => {
     const today = todayISO();
     const status = getCreditCardStatus(transactions, creditCardSettings, today, creditLedger);
     if (!status) return false;
@@ -5015,7 +5061,7 @@ export default function App() {
       return false;
     }
     if (!supabase) { setLoadError("Chưa cấu hình Supabase — không thể lưu bản ghi này."); return false; }
-    const payload = { type: "payment", date: date || today, amount, wallet: "bank", note: buildCreditPaymentNote(txs) };
+    const payload = { type: "payment", date: date || today, amount, wallet: "bank", note: buildCreditPaymentNote(txs, note) };
     const { data: ledgerRow, error: ledgerErr } = await supabase.from("fin_credit_card_ledger").insert(payload).select().single();
     if (ledgerErr) { setLoadError(ledgerErr.message); return false; }
     setCreditLedger((prev) => [mapCreditLedgerRow(ledgerRow), ...prev]);
