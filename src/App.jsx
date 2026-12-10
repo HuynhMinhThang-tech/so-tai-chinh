@@ -546,7 +546,7 @@ function mapTransactionRow(row) {
     paymentMethod: row.payment_method === "cash" ? "cash" : row.payment_method === "credit" ? "credit" : "bank",
     // Chỉ có ý nghĩa khi paymentMethod==="credit": true nếu khoản quẹt thẻ này đã được gộp trả
     // qua nút "Thanh toán" toàn bộ dư nợ — CHỈ đổi NHÃN hiển thị ở Nhật ký giao dịch (xem
-    // PaymentMethodBadge + payOffCreditCardDebt), không ảnh hưởng paymentMethod/accounting.
+    // PaymentMethodBadge + payCreditTransactions), không ảnh hưởng paymentMethod/accounting.
     // row.credit_paid có thể undefined nếu DB chưa chạy migration thêm cột này — coi như false.
     creditPaid: !!row.credit_paid,
   };
@@ -567,6 +567,35 @@ function mapCreditLedgerRow(row) {
     note: row.note || "",
     createdAt: row.created_at,
   };
+}
+// ---- Bản ghi THANH TOÁN thẻ theo từng giao dịch ----
+// Mỗi lần thanh toán ghi 1 bản ghi sổ cái type="payment" (wallet="bank") cho TỔNG số tiền các giao
+// dịch được chọn, kèm danh sách id giao dịch ở CUỐI ghi chú dạng " ⟦id1,id2⟧" (không cần thêm
+// cột/bảng mới). Khi hiển thị thì tách phần ⟦…⟧ ra; khi XOÁ bản ghi thì dùng danh sách id này để trả
+// các giao dịch về trạng thái "chưa thanh toán". Bản ghi cũ không có ⟦…⟧ vẫn hoạt động bình thường.
+const CREDIT_PAY_IDS_RE = /\s*⟦([^⟧]*)⟧\s*$/;
+function parseCreditPaymentNote(note) {
+  const raw = note || "";
+  const m = raw.match(CREDIT_PAY_IDS_RE);
+  return {
+    text: raw.replace(CREDIT_PAY_IDS_RE, ""),
+    txIds: m ? m[1].split(",").map((x) => x.trim()).filter(Boolean) : [],
+  };
+}
+function buildCreditPaymentNote(txs) {
+  const names = txs.slice(0, 3).map((t) => (t.subcategory ? `${t.category} · ${t.subcategory}` : t.category));
+  const more = txs.length > 3 ? `, +${txs.length - 3} giao dịch khác` : "";
+  const head = txs.length === 1 ? "Thanh toán" : `Thanh toán ${txs.length} giao dịch`;
+  return `${head}: ${names.join(", ")}${more} ⟦${txs.map((t) => t.id).join(",")}⟧`;
+}
+// Chuẩn hoá chuỗi để tìm kiếm không phân biệt hoa/thường và dấu tiếng Việt.
+function normalizeSearchVN(s) {
+  return (s || "")
+    .toString()
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/đ/g, "d");
 }
 function mapBudgetTransferRow(row) {
   return {
@@ -595,7 +624,7 @@ function mapBudgetsFromRows(rows) {
 // Thẻ luôn cao bằng NHAU trong cùng 1 hàng (nhờ "h-full" + grid cha có "items-stretch"), và nội
 // dung được CĂN GIỮA theo chiều dọc ("justify-center") — nhờ vậy các thẻ không có "breakdown"
 // (ngắn hơn) vẫn nhìn cân đối, không bị dồn hết lên trên rồi để trống mảng lớn phía dưới.
-function KpiCard({ icon: Icon, label, value, accent, breakdown }) {
+function KpiCard({ icon: Icon, label, value, accent, breakdown, valueClass = "text-2xl" }) {
   return (
     <div
       className="rounded-2xl bg-white p-4 h-full flex flex-col justify-center"
@@ -604,7 +633,7 @@ function KpiCard({ icon: Icon, label, value, accent, breakdown }) {
       <div className="flex items-center gap-2 mb-2">
         <Icon size={15} style={{ color: accent }} />
       </div>
-      <p className="text-2xl font-medium ff-mono" style={{ color: T.ink }}>{value}</p>
+      <p className={`${valueClass} font-medium ff-mono`} style={{ color: T.ink }}>{value}</p>
       <p className="text-xs mt-0.5" style={{ color: T.muted }}>{label}</p>
       {breakdown && breakdown.length > 0 && (
         <div className="mt-2 pt-2 space-y-0.5" style={{ borderTop: `1px dashed ${T.border}` }}>
@@ -754,7 +783,7 @@ function DateInputVN({ value, onChange, min, max, wrapperClassName = "", fieldCl
 
 // Panel xác nhận xoá dùng chung cho cả app — thay cho window.confirm() mặc định của trình
 // duyệt (kiểu hộp thoại "localhost:xxxx says...") bằng một modal đồng bộ giao diện với app.
-function ConfirmModal({ open, title = "Xác nhận xoá", message, confirmLabel = "Xoá", cancelLabel = "Hủy", onConfirm, onCancel }) {
+function ConfirmModal({ open, title = "Xác nhận xoá", message, confirmLabel = "Xoá", cancelLabel = "Hủy", confirmColor = T.rustSolid, onConfirm, onCancel }) {
   if (!open) return null;
   return (
     <div
@@ -782,7 +811,7 @@ function ConfirmModal({ open, title = "Xác nhận xoá", message, confirmLabel 
             type="button"
             onClick={onConfirm}
             className="rounded-lg px-3.5 py-2 text-sm font-medium text-white"
-            style={{ background: T.rustSolid }}
+            style={{ background: confirmColor }}
           >
             {confirmLabel}
           </button>
@@ -1627,8 +1656,8 @@ function OverviewTab({ transactions, month, budgets, categories, hideAmounts, vi
 // phía trên hàm getCreditCardStatus.
 function CreditCardTab({
   transactions, creditCardSettings, onUpsertCreditCardSettings,
-  creditLedger, onAddCreditLedgerEntry, onDeleteCreditLedgerEntry, onPayOffCreditCardDebt,
-  walletBalances, hideAmounts, viewMode = "web",
+  creditLedger, onAddCreditLedgerEntry, onDeleteCreditLedgerEntry, onPayCreditTransactions,
+  walletBalances, hideAmounts, month, viewMode = "web",
 }) {
   const mobile = viewMode === "app";
   const fieldStyle = { borderColor: T.border, color: T.ink, background: T.card };
@@ -1662,106 +1691,179 @@ function CreditCardTab({
   const closeDays = daysFromToday(current.closingDate);
   const dueDays = daysFromToday(lastClosed.dueDate);
   // Hạn thanh toán DỰ KIẾN của kỳ hiện tại (chưa chốt) = ngày chốt sao kê của kỳ này + số ngày
-  // ân hạn — tính trước để hiển thị ở thẻ "Phát sinh kỳ này", giúp người dùng biết trước khoản
-  // phát sinh kỳ này sẽ phải trả chậm nhất vào ngày nào (khác với "Hạn thanh toán" ở thẻ "Dư nợ
-  // cuối kỳ", vốn dùng cho kỳ ĐÃ chốt, lấy thẳng từ lastClosed.dueDate).
+  // ân hạn. Dùng cho thẻ "Dư nợ cuối kỳ" khi chưa có dư nợ đã chốt nhưng kỳ này đã có phát sinh.
   const currentDueDate = useMemo(() => {
     const [y, m, d] = current.closingDate.split("-").map(Number);
     return localISODate(new Date(y, m - 1, d + (creditCardSettings.graceDays || 0)));
   }, [current.closingDate, creditCardSettings.graceDays]);
+  const currentDueDays = daysFromToday(currentDueDate);
 
-  // ---------- "Khả năng thanh toán": so sánh Dư nợ hiện tại (tổng) với tiền mặt + tài khoản ----------
-  const realMoney = walletBalances?.total ?? 0;
   const debtTotal = current.totalDebt;
-  const shortfall = debtTotal - realMoney;
-  const canAfford = shortfall <= 0;
+  const bankBalance = walletBalances?.bank ?? 0;
 
-  // ---------- Nút "Thanh toán" dư nợ CUỐI KỲ ----------
-  // Chỉ trả phần đã CHỐT SAO KÊ (lastClosed.amount) — đúng với cách thẻ tín dụng thật hoạt động:
-  // "Phát sinh kỳ này" (chưa chốt) chưa phải là khoản phải trả, nó sẽ TỰ gộp thành dư nợ cuối kỳ
-  // ở lần chốt sao kê tiếp theo. Vì vậy KHÔNG dùng debtTotal (= cuối kỳ + phát sinh) ở đây.
-  // Thẻ tín dụng không có khái niệm "tiền mặt" nên luôn trả bằng chuyển khoản (ví "bank").
-  const payoffAmount = lastClosed.amount;
-  const [payModalOpen, setPayModalOpen] = useState(false);
-  const [payingDebt, setPayingDebt] = useState(false);
-  const insufficientForPayoff = !!walletBalances && payoffAmount > (walletBalances.bank || 0);
-  // Nút LUÔN hiển thị, nhưng chỉ bấm được (canPayOff) khi đủ CẢ 2 điều kiện: (1) đã có dư nợ
-  // cuối kỳ cần trả (payoffAmount > 0 — tức "sau thời gian sao kê", vì lastClosed chỉ > 0 một khi
-  // kỳ trước đã thực sự chốt), và (2) tài khoản ngân hàng đủ tiền (!insufficientForPayoff). Thiếu
-  // 1 trong 2, nút hiện ở dạng mờ/khoá kèm dòng giải thích vì sao.
-  const canPayOff = payoffAmount > 0 && !insufficientForPayoff;
-  const confirmPayOff = async () => {
-    if (!canPayOff) return;
-    setPayingDebt(true);
-    await onPayOffCreditCardDebt();
-    setPayingDebt(false);
-    setPayModalOpen(false);
+  // ---------- KPI "Dư nợ cuối kỳ": hạn thanh toán + đếm ngược ----------
+  // - Đã có dư nợ cuối kỳ (kỳ trước đã chốt, chưa trả hết): hiện hạn thanh toán THẬT của kỳ đã chốt
+  //   (lastClosed.dueDate) và số ngày còn lại / quá hạn.
+  // - Chưa có dư nợ cuối kỳ nhưng kỳ này đã có phát sinh: hiện hạn thanh toán DỰ KIẾN (ngày chốt
+  //   sao kê + ân hạn) và số ngày còn lại, để biết trước khoản phát sinh phải trả chậm nhất khi nào.
+  // - Không còn gì phải trả (đã thanh toán hết, kỳ này chưa phát sinh gì): ẩn dòng này.
+  const dueBreakdown = useMemo(() => {
+    if (lastClosed.amount > 0) {
+      return [
+        { label: "Hạn thanh toán", value: formatDateVN(lastClosed.dueDate) },
+        { label: lastClosed.overdue ? "Quá hạn" : "Còn lại", value: `${Math.abs(dueDays)} ngày` },
+      ];
+    }
+    if (current.spendThisCycle > 0) {
+      return [
+        { label: "Hạn thanh toán (dự kiến)", value: formatDateVN(currentDueDate) },
+        { label: currentDueDays < 0 ? "Quá hạn" : "Còn lại", value: `${Math.abs(currentDueDays)} ngày` },
+      ];
+    }
+    return null;
+  }, [lastClosed.amount, lastClosed.dueDate, lastClosed.overdue, dueDays, current.spendThisCycle, currentDueDate, currentDueDays]);
+
+  // ---------- KPI "Khả năng thanh toán" = Tiền trong tài khoản / Dư nợ cuối kỳ ----------
+  // Thẻ tín dụng chỉ trả bằng chuyển khoản nên tử số là TIỀN TRONG TÀI KHOẢN (không tính tiền mặt).
+  // Chưa có dư nợ cuối kỳ (mẫu số = 0) thì chưa có gì để so sánh → hiện "—".
+  const closedForRatio = Math.max(0, lastClosed.amount);
+  const payRatio = closedForRatio > 0 ? bankBalance / closedForRatio : null;
+  const ratioOk = payRatio != null && payRatio >= 1;
+
+  // ---------- Chức năng thẻ: Thanh toán (theo từng giao dịch) / Hoàn tiền ----------
+  const [fnTab, setFnTab] = useState("pay"); // "pay" | "refund"
+
+  // Giao dịch CÓ THỂ thanh toán = quẹt thẻ thuộc kỳ ĐÃ CHỐT sao kê (ngày < ngày bắt đầu kỳ hiện
+  // tại) và chưa được thanh toán. Giao dịch của kỳ đang mở chưa tới ngày chốt nên chưa hiện ở đây.
+  const payableTx = useMemo(
+    () =>
+      transactions
+        .filter((t) => t.paymentMethod === "credit" && t.type === "expense" && !t.creditPaid && t.date < current.start)
+        .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0)),
+    [transactions, current.start]
+  );
+  const [selectedIds, setSelectedIds] = useState([]);
+  const [dropdownOpen, setDropdownOpen] = useState(false);
+  const [payDate, setPayDate] = useState(todayISO());
+  const [confirmPayOpen, setConfirmPayOpen] = useState(false);
+  const [paying, setPaying] = useState(false);
+  // Chỉ giữ những id còn nằm trong danh sách có thể thanh toán (VD vừa thanh toán xong, hoặc giao
+  // dịch bị sửa/xoá ở tab khác) để tổng tiền luôn đúng.
+  const selectedPayable = useMemo(() => payableTx.filter((t) => selectedIds.includes(t.id)), [payableTx, selectedIds]);
+  const payTotal = selectedPayable.reduce((s, t) => s + t.amount, 0);
+  const allSelected = payableTx.length > 0 && selectedPayable.length === payableTx.length;
+  const insufficientForPay = payTotal > bankBalance;
+  const payDateValid = !!payDate && payDate >= lastClosed.end && payDate <= todayISO();
+  const canPay = selectedPayable.length > 0 && !insufficientForPay && payDateValid && !paying;
+  const toggleSelected = (id) => setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  const toggleAll = () => setSelectedIds(allSelected ? [] : payableTx.map((t) => t.id));
+  const confirmPay = async () => {
+    if (!canPay) return;
+    setPaying(true);
+    const ok = await onPayCreditTransactions({ txIds: selectedPayable.map((t) => t.id), date: payDate });
+    setPaying(false);
+    setConfirmPayOpen(false);
+    if (ok) { setSelectedIds([]); setDropdownOpen(false); }
   };
 
-  // ---------- Form thêm bản ghi sổ cái (Trả nợ / Hoàn tiền / Điều chỉnh) ----------
-  const [entryType, setEntryType] = useState("payment"); // "payment" | "cashback" | "adjustment"
-  const [entryDate, setEntryDate] = useState(todayISO());
-  const [entryAmount, setEntryAmount] = useState("");
-  const [entryWallet, setEntryWallet] = useState("bank"); // chỉ dùng khi entryType === "payment"
-  const [adjustSign, setAdjustSign] = useState(1); // chỉ dùng khi entryType === "adjustment"
-  const [entryNote, setEntryNote] = useState("");
-  const [submittingEntry, setSubmittingEntry] = useState(false);
-  const [confirmDeleteLedgerId, setConfirmDeleteLedgerId] = useState(null);
-
-  const entryAmountNum = Number(entryAmount) || 0;
-  const paymentSourceBalance = entryWallet === "cash" ? walletBalances?.cash : walletBalances?.bank;
-  const insufficientForPayment = entryType === "payment" && !!walletBalances && entryAmountNum > paymentSourceBalance;
-  const canSubmitEntry = entryAmountNum > 0 && !!entryDate && !insufficientForPayment;
-
-  const submitEntry = async (e) => {
+  // Hoàn tiền: ghi vào SỔ CÁI thẻ (cashback) — giảm dư nợ thẻ, KHÔNG cộng thẳng vào tài khoản.
+  const [refundDate, setRefundDate] = useState(todayISO());
+  const [refundAmount, setRefundAmount] = useState("");
+  const [refundNote, setRefundNote] = useState("");
+  const [submittingRefund, setSubmittingRefund] = useState(false);
+  const refundNum = Number(refundAmount) || 0;
+  const canRefund = refundNum > 0 && !!refundDate && !submittingRefund;
+  const submitRefund = async (e) => {
     e.preventDefault();
-    if (!canSubmitEntry) return;
-    setSubmittingEntry(true);
-    await onAddCreditLedgerEntry({
-      type: entryType,
-      date: entryDate,
-      amount: entryType === "adjustment" ? entryAmountNum * adjustSign : entryAmountNum,
-      wallet: entryType === "payment" ? entryWallet : null,
-      note: entryNote,
-    });
-    setSubmittingEntry(false);
-    setEntryAmount("");
-    setEntryNote("");
+    if (!canRefund) return;
+    setSubmittingRefund(true);
+    await onAddCreditLedgerEntry({ type: "cashback", date: refundDate, amount: refundNum, note: refundNote });
+    setSubmittingRefund(false);
+    setRefundAmount("");
+    setRefundNote("");
   };
 
-  // ---------- Lịch sử hợp nhất: Quẹt thẻ (transactions) + Trả nợ/Hoàn tiền/Điều chỉnh (ledger) ----------
+  // ---------- Lịch sử thẻ: lọc theo THÁNG đang chọn + tìm kiếm + khoảng ngày + xuất CSV ----------
+  const [histSearch, setHistSearch] = useState("");
+  const [histFrom, setHistFrom] = useState("");
+  const [histTo, setHistTo] = useState("");
+  const [confirmDeleteLedgerId, setConfirmDeleteLedgerId] = useState(null);
+  useEffect(() => { setHistFrom(""); setHistTo(""); setHistSearch(""); }, [month]);
+  const histMaxDate = useMemo(() => { const end = monthEnd(month); const today = todayISO(); return end < today ? end : today; }, [month]);
+
+  // Lịch sử hợp nhất: Quẹt thẻ (transactions) + Thanh toán/Hoàn tiền/Điều chỉnh (sổ cái).
+  // Khoản quẹt thẻ ĐÃ thanh toán (creditPaid) vẫn nằm trong lịch sử nhưng đổi nhãn thành "Chuyển khoản".
   const historyRows = useMemo(() => {
     const charges = transactions
       .filter((t) => t.paymentMethod === "credit" && t.type === "expense")
-      .map((t) => ({ id: `tx-${t.id}`, kind: "charge", date: t.date, amount: t.amount, label: t.category, sub: t.subcategory, sourceId: t.id }));
-    const ledgerRows = (creditLedger || []).map((e) => ({ id: `ledger-${e.id}`, kind: e.type, date: e.date, amount: e.amount, label: e.note, sourceId: e.id }));
+      .map((t) => ({
+        id: `tx-${t.id}`, kind: t.creditPaid ? "charge_paid" : "charge", date: t.date, amount: t.amount,
+        label: t.category, sub: t.subcategory, sourceId: t.id,
+      }));
+    const ledgerRows = (creditLedger || []).map((e) => {
+      const text = e.type === "payment" ? parseCreditPaymentNote(e.note).text : e.note;
+      const fallback = e.type === "payment" ? "Thanh toán thẻ tín dụng" : e.type === "cashback" ? "Hoàn tiền" : "Điều chỉnh";
+      return { id: `ledger-${e.id}`, kind: e.type, date: e.date, amount: e.amount, label: text || fallback, sourceId: e.id };
+    });
     return [...charges, ...ledgerRows].sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
   }, [transactions, creditLedger]);
 
+  const histSearchTrimmed = histSearch.trim();
+  const histSearchNormalized = normalizeSearchVN(histSearchTrimmed);
+  const histSearchDigits = histSearchTrimmed.replace(/\D/g, "");
+  const filteredHistory = useMemo(
+    () =>
+      historyRows.filter((r) => {
+        if (!r.date.startsWith(month)) return false;
+        if (histFrom && r.date < histFrom) return false;
+        if (histTo && r.date > histTo) return false;
+        if (!histSearchNormalized) return true;
+        const textMatch =
+          normalizeSearchVN(r.label).includes(histSearchNormalized) ||
+          normalizeSearchVN(r.sub || "").includes(histSearchNormalized);
+        const amountMatch = histSearchDigits.length > 0 && String(Math.abs(r.amount)).includes(histSearchDigits);
+        return textMatch || amountMatch;
+      }),
+    [historyRows, month, histFrom, histTo, histSearchNormalized, histSearchDigits]
+  );
+
   const KIND_META = {
-    charge: { label: "Quẹt thẻ", bg: T.rustSoft, fg: T.rust },
-    payment: { label: "Trả nợ", bg: T.greenSoft, fg: T.green },
-    cashback: { label: "Hoàn tiền", bg: T.sageSoft, fg: T.sage },
-    adjustment: { label: "Điều chỉnh", bg: T.oliveSoft, fg: T.olive },
+    charge: { label: "Quẹt thẻ", csv: "Quẹt thẻ", bg: T.rustSoft, fg: T.rust },
+    charge_paid: { label: "Chuyển khoản", csv: "Quẹt thẻ (đã thanh toán chuyển khoản)", bg: T.greenSoft, fg: T.green },
+    payment: { label: "Thanh toán", csv: "Thanh toán", bg: T.greenSoft, fg: T.green },
+    cashback: { label: "Hoàn tiền", csv: "Hoàn tiền", bg: T.sageSoft, fg: T.sage },
+    adjustment: { label: "Điều chỉnh", csv: "Điều chỉnh", bg: T.oliveSoft, fg: T.olive },
   };
+  // Dấu của số tiền trong lịch sử: + làm TĂNG dư nợ (quẹt thẻ, điều chỉnh dương), − làm GIẢM (thanh toán, hoàn tiền...).
+  const isIncrease = (r) => r.kind === "charge" || r.kind === "charge_paid" || (r.kind === "adjustment" && r.amount >= 0);
+
+  // Xuất ĐÚNG danh sách đang hiển thị (đã áp dụng tháng + khoảng ngày + tìm kiếm) ra CSV.
+  const exportHistoryCsv = () => {
+    if (filteredHistory.length === 0) return;
+    const header = ["Ngày", "Loại", "Nội dung", "Số tiền (đ)"];
+    const rows = filteredHistory.map((r) => [
+      r.date,
+      KIND_META[r.kind].csv,
+      `${r.label || ""}${r.sub ? ` · ${r.sub}` : ""}`,
+      isIncrease(r) ? Math.abs(r.amount) : -Math.abs(r.amount),
+    ]);
+    downloadCsv(`lich-su-the-tin-dung_${month}.csv`, header, rows);
+  };
+
+  const deletingEntry = confirmDeleteLedgerId ? (creditLedger || []).find((e) => e.id === confirmDeleteLedgerId) : null;
+  const deletingPaidCount = deletingEntry && deletingEntry.type === "payment" ? parseCreditPaymentNote(deletingEntry.note).txIds.length : 0;
 
   return (
     <div className="space-y-4">
-      {/* KPI: Dư nợ cuối kỳ / Phát sinh kỳ này / Dư nợ hiện tại / Hạn mức còn lại */}
-      <div className={`grid gap-3 items-stretch ${mobile ? "grid-cols-1" : "grid-cols-2 lg:grid-cols-4 auto-rows-fr"}`}>
+      {/* 5 KPI: Dư nợ cuối kỳ / Phát sinh kỳ này / Dư nợ hiện tại / Hạn mức còn lại / Khả năng thanh toán */}
+      <div className={`grid gap-3 items-stretch ${mobile ? "grid-cols-1" : "grid-cols-2 xl:grid-cols-5 auto-rows-fr"}`}>
         <KpiCard
           icon={CreditCard}
           label={lastClosed.overdue ? "Dư nợ cuối kỳ (QUÁ HẠN)" : "Dư nợ cuối kỳ"}
           value={mfmt(lastClosed.amount, hideAmounts)}
           accent={lastClosed.overdue ? T.rust : T.olive}
-          breakdown={
-            lastClosed.amount > 0
-              ? [
-                  { label: "Hạn thanh toán", value: formatDateVN(lastClosed.dueDate) },
-                  { label: lastClosed.overdue ? "Quá hạn" : "Còn lại", value: `${Math.abs(dueDays)} ngày` },
-                ]
-              : null
-          }
+          breakdown={dueBreakdown}
+          valueClass="text-xl"
         />
         <KpiCard
           icon={TrendingUp}
@@ -1770,332 +1872,361 @@ function CreditCardTab({
           accent={T.sage}
           breakdown={[
             { label: "Chốt sao kê", value: `${formatDateVN(current.closingDate)} (${closeDays <= 0 ? "hôm nay" : `còn ${closeDays} ngày`})` },
-            { label: "Hạn thanh toán (dự kiến)", value: formatDateVN(currentDueDate) },
           ]}
+          valueClass="text-xl"
         />
-        <KpiCard icon={Wallet} label="Dư nợ hiện tại" value={mfmt(debtTotal, hideAmounts)} accent={debtTotal > 0 ? T.rust : T.green} />
+        <KpiCard icon={Wallet} label="Dư nợ hiện tại" value={mfmt(debtTotal, hideAmounts)} accent={debtTotal > 0 ? T.rust : T.green} valueClass="text-xl" />
         <KpiCard
           icon={CreditCard}
           label="Hạn mức còn lại"
           value={current.limit != null ? mfmt(current.available, hideAmounts) : "Không giới hạn"}
           accent={current.limit != null && current.available < 0 ? T.rust : T.sage}
+          valueClass="text-xl"
+        />
+        <KpiCard
+          icon={Landmark}
+          label="Khả năng thanh toán"
+          value={payRatio == null ? "—" : `${Math.round(payRatio * 100).toLocaleString("vi-VN")}%`}
+          accent={payRatio == null ? T.sage : ratioOk ? T.green : T.rust}
+          breakdown={[
+            { label: "Tiền trong tài khoản", value: mfmt(bankBalance, hideAmounts) },
+            { label: "Dư nợ cuối kỳ", value: mfmt(closedForRatio, hideAmounts) },
+          ]}
+          valueClass="text-xl"
         />
       </div>
 
-      {/* Khả năng thanh toán (6) + Cài đặt thẻ (4) — cùng 1 hàng trên desktop, cao bằng nhau
-          (items-stretch, mặc định của grid) thay vì mỗi panel tự co theo nội dung riêng; xếp
-          chồng (mỗi panel cao tự nhiên) trên mobile. */}
-      <div className={`grid gap-4 ${mobile ? "grid-cols-1" : "grid-cols-10 items-stretch"}`}>
-      {/* Khả năng thanh toán */}
-      <div className={`rounded-2xl bg-white p-4 ${mobile ? "" : "col-span-6"}`} style={{ borderLeft: `3px solid ${canAfford ? T.green : T.rust}` }}>
-        <h3 className="text-sm font-medium mb-3 flex items-center gap-2" style={{ color: T.ink }}>
-          <AlertTriangle size={14} style={{ color: canAfford ? T.green : T.rust }} /> Khả năng thanh toán
-        </h3>
-
-        {/* Biểu đồ cột ngang so sánh Dư nợ hiện tại với Tiền mặt + tài khoản — cả 2 thanh cùng
-            scale theo 1 giá trị lớn nhất chung (barMax), nên nhìn độ dài 2 thanh là biết ngay
-            bên nào đang "thắng": thanh Dư nợ dài hơn → thiếu tiền (đỏ); thanh Tiền mặt + tài
-            khoản dài bằng hoặc hơn → đủ khả năng thanh toán (xanh). Dòng "Tiền mặt + tài khoản"
-            tự ghi thêm "(thiếu X)" ngay cạnh số hiện có khi không đủ trả — thay cho 2 dòng chữ
-            giải thích dài dòng trước đây — với X = chính "shortfall" (dư nợ − số hiện có). */}
-        <div className="space-y-2.5">
-          {[
-            { key: "debt", label: "Dư nợ hiện tại", value: debtTotal, color: T.rust },
-            { key: "real", label: "Tiền mặt + tài khoản", value: realMoney, color: canAfford ? T.green : T.sage },
-          ].map((row) => {
-            const barMax = Math.max(debtTotal, realMoney, 1);
-            const pct = row.value <= 0 ? 0 : Math.max(2, Math.min(100, (row.value / barMax) * 100));
-            return (
-              <div key={row.label}>
-                <div className="flex items-center justify-between text-xs mb-1">
-                  <span style={{ color: T.muted }}>{row.label}</span>
-                  <span className="font-semibold ff-mono" style={{ color: T.ink }}>
-                    {mfmt(row.value, hideAmounts)}
-                    {row.key === "real" && !canAfford && (
-                      <span className="font-medium" style={{ color: T.rust }}> (thiếu {mfmt(shortfall, hideAmounts)})</span>
-                    )}
-                  </span>
+      {/* 2 cột: TRÁI = Cài đặt thẻ (trên) + Chức năng thẻ (dưới) | PHẢI = Lịch sử thẻ tín dụng.
+          Trên desktop, cột phải được "ghim" bằng đúng chiều cao cột trái (inner absolute) và danh
+          sách bên trong tự cuộn — giống Nhật ký ở tab Ghi chép thu chi; trên mobile xếp chồng và
+          danh sách có chiều cao tối đa cố định rồi cuộn. */}
+      <div className={`grid gap-4 ${mobile ? "grid-cols-1" : "grid-cols-2 items-stretch"}`}>
+        <div className="space-y-4 min-w-0">
+          {/* Cài đặt thẻ */}
+          <div className="rounded-2xl bg-white p-4">
+            <div className="flex items-center justify-between mb-3">
+              <div className="flex items-center gap-2">
+                <CreditCard size={15} style={{ color: T.sage }} />
+                <h3 className="text-sm font-medium" style={{ color: T.ink }}>Cài đặt thẻ</h3>
+              </div>
+              <button onClick={() => (editingSettings ? setEditingSettings(false) : startEditSettings())} className="p-1.5 rounded-md" style={{ color: T.muted }} title="Sửa hạn mức / ngày chốt / số ngày ân hạn">
+                <Pencil size={13} />
+              </button>
+            </div>
+            {editingSettings ? (
+              <div className="space-y-3">
+                <div className="grid gap-3 grid-cols-1">
+                  <div>
+                    <label className="text-xs mb-1 block" style={{ color: T.muted }}>Hạn mức (để trống = không giới hạn)</label>
+                    <input type="text" inputMode="numeric" value={formatAmount(draft.limit)}
+                      onChange={(e) => setDraft((d) => ({ ...d, limit: digitsOnly(e.target.value) }))}
+                      placeholder="VD: 20.000.000" className="w-full rounded-lg border px-3 py-2 text-sm focus:outline-none" style={fieldStyle} />
+                  </div>
+                  <div>
+                    <label className="text-xs mb-1 block" style={{ color: T.muted }}>Ngày chốt sao kê (1-31)</label>
+                    <input type="number" inputMode="numeric" min={1} max={31} value={draft.closingDay}
+                      onChange={(e) => setDraft((d) => ({ ...d, closingDay: e.target.value }))}
+                      className="w-full rounded-lg border px-3 py-2 text-sm focus:outline-none" style={fieldStyle} />
+                  </div>
+                  <div>
+                    <label className="text-xs mb-1 block" style={{ color: T.muted }}>Số ngày ân hạn</label>
+                    <input type="number" inputMode="numeric" min={0} value={draft.graceDays}
+                      onChange={(e) => setDraft((d) => ({ ...d, graceDays: e.target.value }))}
+                      className="w-full rounded-lg border px-3 py-2 text-sm focus:outline-none" style={fieldStyle} />
+                  </div>
                 </div>
-                <div className="h-2.5 rounded-full overflow-hidden" style={{ background: T.border }}>
-                  <div className="h-full rounded-full" style={{ width: `${pct}%`, background: row.color }} />
+                <div className="flex gap-2">
+                  <button onClick={saveSettings} className="rounded-lg text-white text-sm font-medium py-2 px-4 flex items-center gap-1.5" style={{ background: T.inkSolid }}>
+                    <Check size={14} /> Lưu
+                  </button>
+                  <button onClick={() => setEditingSettings(false)} className="rounded-lg border px-3 text-sm" style={{ borderColor: T.border, color: T.muted }}>Hủy</button>
                 </div>
               </div>
-            );
-          })}
-        </div>
-
-        <button
-          type="button"
-          onClick={() => canPayOff && setPayModalOpen(true)}
-          disabled={!canPayOff}
-          title={!canPayOff ? (payoffAmount <= 0 ? "Chưa có dư nợ cuối kỳ (đã chốt sao kê) cần thanh toán" : "Tài khoản ngân hàng chưa đủ số dư để thanh toán") : undefined}
-          className="w-full mt-3.5 rounded-lg text-sm font-medium py-2 flex items-center justify-center gap-1.5 disabled:cursor-not-allowed"
-          style={canPayOff ? { background: T.inkSolid, color: "#fff" } : { background: T.border, color: T.muted }}
-        >
-          <Check size={13} /> Thanh toán dư nợ cuối kỳ {payoffAmount > 0 ? `(${mfmt(payoffAmount, hideAmounts)})` : ""}
-        </button>
-        {!canPayOff && (
-          <p className="text-[11px] mt-1.5" style={{ color: T.muted }}>
-            {payoffAmount <= 0
-              ? "Chưa tới kỳ chốt sao kê nên chưa có dư nợ cuối kỳ cần thanh toán."
-              : `Tài khoản ngân hàng chưa đủ số dư — hiện chỉ còn ${mfmt(walletBalances?.bank ?? 0, hideAmounts)}, cần ${mfmt(payoffAmount, hideAmounts)}.`}
-          </p>
-        )}
-      </div>
-
-      {/* Cài đặt thẻ */}
-      <div className={`rounded-2xl bg-white p-4 ${mobile ? "" : "col-span-4"}`}>
-        <div className="flex items-center justify-between mb-3">
-          <div className="flex items-center gap-2">
-            <CreditCard size={15} style={{ color: T.sage }} />
-            <h3 className="text-sm font-medium" style={{ color: T.ink }}>Cài đặt thẻ</h3>
-          </div>
-          <button onClick={() => (editingSettings ? setEditingSettings(false) : startEditSettings())} className="p-1.5 rounded-md" style={{ color: T.muted }} title="Sửa hạn mức / ngày chốt / số ngày ân hạn">
-            <Pencil size={13} />
-          </button>
-        </div>
-        {editingSettings ? (
-          <div className="space-y-3">
-            <div className="grid gap-3 grid-cols-1">
-              <div>
-                <label className="text-xs mb-1 block" style={{ color: T.muted }}>Hạn mức (để trống = không giới hạn)</label>
-                <input type="text" inputMode="numeric" value={formatAmount(draft.limit)}
-                  onChange={(e) => setDraft((d) => ({ ...d, limit: digitsOnly(e.target.value) }))}
-                  placeholder="VD: 20.000.000" className="w-full rounded-lg border px-3 py-2 text-sm focus:outline-none" style={fieldStyle} />
+            ) : (
+              <div className="grid gap-4 grid-cols-1">
+                <div>
+                  <p className="text-[11px] mb-1" style={{ color: T.muted }}>Hạn mức</p>
+                  <p className="text-sm font-medium ff-mono" style={{ color: T.ink }}>{creditCardSettings.limit != null ? mfmt(creditCardSettings.limit, hideAmounts) : "Không giới hạn"}</p>
+                </div>
+                <div>
+                  <p className="text-[11px] mb-1" style={{ color: T.muted }}>Chốt sao kê</p>
+                  <p className="text-sm font-medium" style={{ color: T.ink }}>Ngày {creditCardSettings.closingDay} hàng tháng ({closeDays <= 0 ? "hôm nay" : `còn ${closeDays} ngày`})</p>
+                </div>
+                <div>
+                  <p className="text-[11px] mb-1" style={{ color: T.muted }}>Ân hạn</p>
+                  <p className="text-sm font-medium" style={{ color: T.ink }}>{creditCardSettings.graceDays} ngày sau chốt sao kê</p>
+                </div>
               </div>
-              <div>
-                <label className="text-xs mb-1 block" style={{ color: T.muted }}>Ngày chốt sao kê (1-31)</label>
-                <input type="number" inputMode="numeric" min={1} max={31} value={draft.closingDay}
-                  onChange={(e) => setDraft((d) => ({ ...d, closingDay: e.target.value }))}
-                  className="w-full rounded-lg border px-3 py-2 text-sm focus:outline-none" style={fieldStyle} />
-              </div>
-              <div>
-                <label className="text-xs mb-1 block" style={{ color: T.muted }}>Số ngày ân hạn</label>
-                <input type="number" inputMode="numeric" min={0} value={draft.graceDays}
-                  onChange={(e) => setDraft((d) => ({ ...d, graceDays: e.target.value }))}
-                  className="w-full rounded-lg border px-3 py-2 text-sm focus:outline-none" style={fieldStyle} />
-              </div>
-            </div>
-            <div className="flex gap-2">
-              <button onClick={saveSettings} className="rounded-lg text-white text-sm font-medium py-2 px-4 flex items-center gap-1.5" style={{ background: T.inkSolid }}>
-                <Check size={14} /> Lưu
-              </button>
-              <button onClick={() => setEditingSettings(false)} className="rounded-lg border px-3 text-sm" style={{ borderColor: T.border, color: T.muted }}>Hủy</button>
-            </div>
-          </div>
-        ) : (
-          <div className="grid gap-4 grid-cols-1">
-            <div>
-              <p className="text-[11px] mb-1" style={{ color: T.muted }}>Hạn mức</p>
-              <p className="text-sm font-medium ff-mono" style={{ color: T.ink }}>{creditCardSettings.limit != null ? mfmt(creditCardSettings.limit, hideAmounts) : "Không giới hạn"}</p>
-            </div>
-            <div>
-              <p className="text-[11px] mb-1" style={{ color: T.muted }}>Chốt sao kê</p>
-              <p className="text-sm font-medium" style={{ color: T.ink }}>Ngày {creditCardSettings.closingDay} hàng tháng ({closeDays <= 0 ? "hôm nay" : `còn ${closeDays} ngày`})</p>
-            </div>
-            <div>
-              <p className="text-[11px] mb-1" style={{ color: T.muted }}>Ân hạn</p>
-              <p className="text-sm font-medium" style={{ color: T.ink }}>{creditCardSettings.graceDays} ngày sau chốt sao kê</p>
-            </div>
-          </div>
-        )}
-      </div>
-      </div>
-
-      {/* Form ghi sổ cái + Lịch sử thẻ: 2 cột trên desktop (form trái, lịch sử phải),
-          1 cột xếp chồng trên mobile. items-start để 2 panel không bị kéo giãn bằng
-          nhau theo chiều cao (lịch sử có thể cao/thấp hơn form tuỳ số dòng dữ liệu). */}
-      <div className={`grid gap-4 items-start ${mobile ? "grid-cols-1" : "grid-cols-2"}`}>
-      {/* Form ghi sổ cái */}
-      <div className="rounded-2xl bg-white p-4">
-        <h3 className="text-sm font-medium mb-3" style={{ color: T.ink }}>Ghi nhận trả nợ / hoàn tiền / điều chỉnh</h3>
-        <form onSubmit={submitEntry} className="space-y-2.5">
-          <div className="flex rounded-lg overflow-hidden text-xs" style={{ border: `1px solid ${T.border}` }}>
-            {[
-              { key: "payment", label: "Trả nợ" },
-              { key: "cashback", label: "Hoàn tiền" },
-              { key: "adjustment", label: "Điều chỉnh" },
-            ].map((opt) => (
-              <button type="button" key={opt.key} onClick={() => setEntryType(opt.key)}
-                className="flex-1 py-2 font-medium transition-colors"
-                style={entryType === opt.key ? { background: T.inkSolid, color: "#fff" } : { background: T.card, color: T.muted }}>
-                {opt.label}
-              </button>
-            ))}
+            )}
           </div>
 
-          {entryType === "payment" && (
-            <div className="flex rounded-lg overflow-hidden text-xs" style={{ border: `1px solid ${T.border}` }}>
-              <button type="button" onClick={() => setEntryWallet("bank")}
-                className="flex-1 py-2 font-medium transition-colors flex items-center justify-center gap-1"
-                style={entryWallet === "bank" ? { background: T.inkSolid, color: "#fff" } : { background: T.card, color: T.muted }}>
-                <Landmark size={12} /> Tài khoản
-              </button>
-              <button type="button" onClick={() => setEntryWallet("cash")}
-                className="flex-1 py-2 font-medium transition-colors flex items-center justify-center gap-1"
-                style={entryWallet === "cash" ? { background: T.inkSolid, color: "#fff" } : { background: T.card, color: T.muted }}>
-                <Banknote size={12} /> Tiền mặt
-              </button>
+          {/* Chức năng thẻ: Thanh toán (từng giao dịch) / Hoàn tiền — luôn bằng chuyển khoản */}
+          <div className="rounded-2xl bg-white p-4">
+            <h3 className="text-sm font-medium mb-3" style={{ color: T.ink }}>Chức năng thẻ</h3>
+            <div className="flex rounded-lg overflow-hidden text-xs mb-3" style={{ border: `1px solid ${T.border}` }}>
+              {[
+                { key: "pay", label: "Thanh toán" },
+                { key: "refund", label: "Hoàn tiền" },
+              ].map((opt) => (
+                <button type="button" key={opt.key} onClick={() => setFnTab(opt.key)}
+                  className="flex-1 py-2 font-medium transition-colors"
+                  style={fnTab === opt.key ? { background: T.inkSolid, color: "#fff" } : { background: T.card, color: T.muted }}>
+                  {opt.label}
+                </button>
+              ))}
             </div>
-          )}
 
-          {entryType === "adjustment" && (
-            <div className="flex rounded-lg overflow-hidden text-xs" style={{ border: `1px solid ${T.border}` }}>
-              <button type="button" onClick={() => setAdjustSign(1)}
-                className="flex-1 py-2 font-medium transition-colors"
-                style={adjustSign === 1 ? { background: T.rustSolid, color: "#fff" } : { background: T.card, color: T.muted }}>
-                Tăng dư nợ (+)
-              </button>
-              <button type="button" onClick={() => setAdjustSign(-1)}
-                className="flex-1 py-2 font-medium transition-colors"
-                style={adjustSign === -1 ? { background: T.inkSolid, color: "#fff" } : { background: T.card, color: T.muted }}>
-                Giảm dư nợ (−)
-              </button>
-            </div>
-          )}
+            {fnTab === "pay" ? (
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2 text-xs rounded-lg px-3 py-2" style={{ background: T.greenSoft, color: T.green }}>
+                  <span className="flex items-center gap-1.5"><Landmark size={12} /> Trả bằng chuyển khoản</span>
+                  <span className="ff-mono font-semibold">{mfmt(bankBalance, hideAmounts)}</span>
+                </div>
 
-          <div className={`grid gap-2.5 ${mobile ? "grid-cols-1" : "grid-cols-2"}`}>
-            <div>
-              <label className="text-xs mb-1 block" style={{ color: T.muted }}>Ngày</label>
-              <DateInputVN value={entryDate} onChange={(e) => setEntryDate(e.target.value)} max={todayISO()}
-                wrapperClassName="w-full" fieldClassName="w-full rounded-lg border px-3 py-2 text-sm focus:outline-none" style={fieldStyle} />
-            </div>
-            <div>
-              <label className="text-xs mb-1 block" style={{ color: T.muted }}>Số tiền</label>
-              <div className="relative">
-                <input type="text" inputMode="numeric" value={formatAmount(entryAmount)}
-                  onChange={(e) => setEntryAmount(digitsOnly(e.target.value))}
-                  placeholder="0" className="w-full rounded-lg border pl-3 pr-9 py-2 text-sm focus:outline-none" style={fieldStyle} />
-                <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs" style={{ color: T.muted }}>đ</span>
-              </div>
-            </div>
-          </div>
-
-          <div>
-            <label className="text-xs mb-1 block" style={{ color: T.muted }}>Ghi chú (tuỳ chọn)</label>
-            <input type="text" value={entryNote} onChange={(e) => setEntryNote(e.target.value)}
-              placeholder="VD: Trả nợ kỳ tháng 11, hoàn tiền mua sắm Shopee..." className="w-full rounded-lg border px-3 py-2 text-sm focus:outline-none" style={fieldStyle} />
-          </div>
-
-          {insufficientForPayment && (
-            <p className="text-[11px]" style={{ color: T.rust }}>
-              {entryWallet === "cash" ? "Ví tiền mặt" : "Tài khoản ngân hàng"} không đủ số dư — hiện chỉ còn {mfmt(paymentSourceBalance, hideAmounts)}.
-            </p>
-          )}
-
-          <button type="submit" disabled={!canSubmitEntry || submittingEntry}
-            className="w-full rounded-lg text-white text-sm font-medium py-2 flex items-center justify-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed"
-            style={{ background: T.inkSolid }}>
-            <Check size={13} /> Ghi nhận
-          </button>
-        </form>
-      </div>
-
-      {/* Lịch sử riêng của thẻ (quẹt thẻ + trả nợ + hoàn tiền + điều chỉnh) — dùng chung khuôn
-          dạng với "Nhật ký" ở tab Nhập liệu: viền trái màu + 2 dòng nội dung bên trái (nhãn
-          trên, ngày dưới) + badge loại bút toán + số tiền + nút xoá, thay vì nhồi hết vào 1
-          hàng ngang như trước (vừa chật vừa khó đọc). */}
-      <div className="rounded-2xl bg-white p-4">
-        <h3 className="text-sm font-medium mb-2.5 px-0.5" style={{ color: T.ink }}>Lịch sử thẻ tín dụng</h3>
-        {historyRows.length === 0 ? (
-          <p className="text-xs py-2 px-0.5" style={{ color: T.muted }}>Chưa có giao dịch nào.</p>
-        ) : (
-          <div className="max-h-[460px] overflow-y-auto -mx-4">
-            {historyRows.map((r, idx) => {
-              const meta = KIND_META[r.kind];
-              const amountIsIncrease = r.kind === "charge" || (r.kind === "adjustment" && r.amount >= 0);
-              const amountColor = amountIsIncrease ? T.rust : T.green;
-              const amountSign = amountIsIncrease ? "+" : "−";
-              return (
-                <div key={r.id} className="flex items-center gap-3 px-4 py-3"
-                  style={idx !== historyRows.length - 1 ? { borderBottom: `1px solid ${T.border}` } : undefined}>
-                  <span className="w-1.5 h-8 rounded-full shrink-0" style={{ background: amountColor }} />
-                  <div className="min-w-0 flex-1">
-                    <p className="text-sm font-medium truncate" style={{ color: T.ink }}>
-                      {r.label || "—"}{r.sub ? ` · ${r.sub}` : ""}
+                <div>
+                  <label className="text-xs mb-1 block" style={{ color: T.muted }}>Thanh toán cho giao dịch nào</label>
+                  <button
+                    type="button"
+                    onClick={() => payableTx.length > 0 && setDropdownOpen((o) => !o)}
+                    disabled={payableTx.length === 0}
+                    className="w-full flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-sm text-left disabled:cursor-not-allowed disabled:opacity-60"
+                    style={fieldStyle}
+                  >
+                    <span className="truncate">
+                      {payableTx.length === 0
+                        ? "Chưa có giao dịch cần thanh toán"
+                        : selectedPayable.length === 0
+                          ? `Chọn giao dịch (${payableTx.length} chưa thanh toán)`
+                          : `Đã chọn ${selectedPayable.length}/${payableTx.length} giao dịch`}
+                    </span>
+                    <ChevronDown size={14} style={{ color: T.muted, transform: dropdownOpen ? "rotate(180deg)" : undefined }} />
+                  </button>
+                  {dropdownOpen && payableTx.length > 0 && (
+                    <div className="mt-1 rounded-lg border overflow-hidden" style={{ borderColor: T.border, background: T.card }}>
+                      <label className="flex items-center gap-2.5 px-3 py-2 text-xs font-semibold cursor-pointer" style={{ color: T.ink, borderBottom: `1px solid ${T.border}` }}>
+                        <input type="checkbox" checked={allSelected} onChange={toggleAll} style={{ accentColor: T.inkSolid }} />
+                        Chọn tất cả ({payableTx.length})
+                      </label>
+                      <div className="max-h-56 overflow-y-auto">
+                        {payableTx.map((t, idx) => (
+                          <label key={t.id} className="flex items-center gap-2.5 px-3 py-2 cursor-pointer"
+                            style={idx !== payableTx.length - 1 ? { borderBottom: `1px solid ${T.border}` } : undefined}>
+                            <input type="checkbox" checked={selectedIds.includes(t.id)} onChange={() => toggleSelected(t.id)} style={{ accentColor: T.inkSolid }} />
+                            <span className="min-w-0 flex-1">
+                              <span className="block text-sm truncate" style={{ color: T.ink }}>{t.category}{t.subcategory ? ` · ${t.subcategory}` : ""}</span>
+                              <span className="block text-[11px]" style={{ color: T.muted }}>{formatDateVN(t.date)}</span>
+                            </span>
+                            <span className="text-sm font-semibold ff-mono shrink-0" style={{ color: T.rust }}>{mfmt(t.amount, hideAmounts)}</span>
+                          </label>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  {payableTx.length === 0 && (
+                    <p className="text-[11px] mt-1.5" style={{ color: T.muted }}>
+                      Chỉ thanh toán được các giao dịch của kỳ đã chốt sao kê. Giao dịch kỳ hiện tại sẽ thanh toán được sau ngày chốt {formatDateVN(current.closingDate)}.
                     </p>
-                    <p className="text-xs" style={{ color: T.muted }}>{formatDateVN(r.date)}</p>
-                  </div>
-                  <span className="shrink-0 font-semibold px-2 py-1 rounded-full text-[10.5px]" style={{ background: meta.bg, color: meta.fg }}>
-                    {meta.label}
-                  </span>
-                  <p className="text-sm font-semibold shrink-0 ff-mono" style={{ color: amountColor }}>
-                    {amountSign}{mfmt(Math.abs(r.amount), hideAmounts)}
+                  )}
+                </div>
+
+                <div>
+                  <label className="text-xs mb-1 block" style={{ color: T.muted }}>Ngày thanh toán</label>
+                  <DateInputVN value={payDate} onChange={(e) => setPayDate(e.target.value)} min={lastClosed.end} max={todayISO()}
+                    wrapperClassName="w-full" fieldClassName="w-full rounded-lg border px-3 py-2 text-sm focus:outline-none" style={fieldStyle} />
+                  {!payDateValid && (
+                    <p className="text-[11px] mt-1" style={{ color: T.rust }}>
+                      Ngày thanh toán phải từ ngày chốt sao kê ({formatDateVN(lastClosed.end)}) đến hôm nay.
+                    </p>
+                  )}
+                </div>
+
+                <div className="flex items-center justify-between text-sm rounded-lg px-3 py-2" style={{ background: T.card, border: `1px solid ${T.border}` }}>
+                  <span style={{ color: T.muted }}>Tổng thanh toán{selectedPayable.length > 0 ? ` (${selectedPayable.length} giao dịch)` : ""}</span>
+                  <span className="font-semibold ff-mono" style={{ color: T.ink }}>{mfmt(payTotal, hideAmounts)}</span>
+                </div>
+
+                {insufficientForPay && (
+                  <p className="text-[11px]" style={{ color: T.rust }}>
+                    Tài khoản ngân hàng không đủ số dư — hiện chỉ còn {mfmt(bankBalance, hideAmounts)}, cần {mfmt(payTotal, hideAmounts)}.
                   </p>
-                  <div className="w-7 h-7 shrink-0 flex items-center justify-center">
-                    {r.kind !== "charge" && (
-                      <button onClick={() => setConfirmDeleteLedgerId(r.sourceId)} className="p-1.5 rounded-md" style={{ color: T.muted }}>
-                        <Trash2 size={14} />
-                      </button>
-                    )}
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => canPay && setConfirmPayOpen(true)}
+                  disabled={!canPay}
+                  className="w-full rounded-lg text-white text-sm font-medium py-2 flex items-center justify-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed"
+                  style={{ background: T.inkSolid }}
+                >
+                  <Check size={13} /> Thanh toán
+                </button>
+              </div>
+            ) : (
+              <form onSubmit={submitRefund} className="space-y-2.5">
+                <p className="text-[11px] leading-relaxed" style={{ color: T.muted }}>
+                  Khoản hoàn tiền được cộng vào thẻ tín dụng (giảm dư nợ thẻ), không cộng thẳng vào tài khoản ngân hàng.
+                </p>
+                <div className={`grid gap-2.5 ${mobile ? "grid-cols-1" : "grid-cols-2"}`}>
+                  <div>
+                    <label className="text-xs mb-1 block" style={{ color: T.muted }}>Ngày</label>
+                    <DateInputVN value={refundDate} onChange={(e) => setRefundDate(e.target.value)} max={todayISO()}
+                      wrapperClassName="w-full" fieldClassName="w-full rounded-lg border px-3 py-2 text-sm focus:outline-none" style={fieldStyle} />
+                  </div>
+                  <div>
+                    <label className="text-xs mb-1 block" style={{ color: T.muted }}>Số tiền hoàn</label>
+                    <div className="relative">
+                      <input type="text" inputMode="numeric" value={formatAmount(refundAmount)}
+                        onChange={(e) => setRefundAmount(digitsOnly(e.target.value))}
+                        placeholder="0" className="w-full rounded-lg border pl-3 pr-9 py-2 text-sm focus:outline-none" style={fieldStyle} />
+                      <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs" style={{ color: T.muted }}>đ</span>
+                    </div>
                   </div>
                 </div>
-              );
-            })}
+                <div>
+                  <label className="text-xs mb-1 block" style={{ color: T.muted }}>Ghi chú (tuỳ chọn)</label>
+                  <input type="text" value={refundNote} onChange={(e) => setRefundNote(e.target.value)}
+                    placeholder="VD: Hoàn tiền mua sắm Shopee..." className="w-full rounded-lg border px-3 py-2 text-sm focus:outline-none" style={fieldStyle} />
+                </div>
+                <button type="submit" disabled={!canRefund}
+                  className="w-full rounded-lg text-white text-sm font-medium py-2 flex items-center justify-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed"
+                  style={{ background: T.inkSolid }}>
+                  <Check size={13} /> Ghi nhận hoàn tiền
+                </button>
+              </form>
+            )}
           </div>
-        )}
-      </div>
+        </div>
+
+        {/* Lịch sử thẻ tín dụng */}
+        <div className={mobile ? "min-w-0" : "relative min-w-0 min-h-[520px]"}>
+          <div className={`rounded-2xl bg-white overflow-hidden ${mobile ? "" : "absolute inset-0 flex flex-col"}`}>
+            <div className="p-4 shrink-0" style={{ borderBottom: `1px solid ${T.border}` }}>
+              <div className="flex items-center justify-between gap-2 mb-3">
+                <h3 className="text-sm font-medium" style={{ color: T.ink }}>Lịch sử thẻ tín dụng · {monthLabel(month)}</h3>
+                {/* Nút xuất CSV chỉ hiện ở bản Web (giống Nhật ký ở tab Ghi chép thu chi). */}
+                {!mobile && (
+                  <button
+                    type="button"
+                    onClick={exportHistoryCsv}
+                    disabled={filteredHistory.length === 0}
+                    title="Xuất file CSV (mở bằng Excel/Google Sheets) để tự phân tích, theo dõi"
+                    className="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium shrink-0 disabled:opacity-40 disabled:cursor-not-allowed"
+                    style={{ borderColor: T.border, color: T.ink, background: T.card }}
+                  >
+                    <Download size={13} /> Xuất CSV
+                  </button>
+                )}
+              </div>
+              <div className="relative mb-2.5">
+                <Search size={14} style={{ color: T.muted, position: "absolute", left: 10, top: "50%", transform: "translateY(-50%)" }} />
+                <input
+                  type="text"
+                  value={histSearch}
+                  onChange={(e) => setHistSearch(e.target.value)}
+                  placeholder="Tìm theo nội dung hoặc số tiền..."
+                  className="w-full rounded-lg border pl-8 pr-8 py-2 text-sm focus:outline-none"
+                  style={fieldStyle}
+                />
+                {histSearch && (
+                  <button type="button" onClick={() => setHistSearch("")} aria-label="Xoá tìm kiếm" className="absolute"
+                    style={{ right: 8, top: "50%", transform: "translateY(-50%)", color: T.muted }}>
+                    <X size={14} />
+                  </button>
+                )}
+              </div>
+              <div className={`flex items-center gap-1.5 text-xs ${mobile ? "w-full" : ""}`} style={{ color: T.muted }}>
+                <span className="shrink-0">Từ</span>
+                <DateInputVN
+                  value={histFrom}
+                  min={`${month}-01`}
+                  max={histTo || histMaxDate}
+                  onChange={(e) => setHistFrom(e.target.value > histMaxDate ? histMaxDate : e.target.value)}
+                  wrapperClassName={mobile ? "flex-1 min-w-0" : "w-[118px]"}
+                  fieldClassName="w-full rounded-lg border px-2 py-1 text-xs focus:outline-none"
+                  style={fieldStyle}
+                />
+                <span className="shrink-0">đến</span>
+                <DateInputVN
+                  value={histTo}
+                  min={histFrom || `${month}-01`}
+                  max={histMaxDate}
+                  onChange={(e) => setHistTo(e.target.value > histMaxDate ? histMaxDate : e.target.value)}
+                  wrapperClassName={mobile ? "flex-1 min-w-0" : "w-[118px]"}
+                  fieldClassName="w-full rounded-lg border px-2 py-1 text-xs focus:outline-none"
+                  style={fieldStyle}
+                />
+              </div>
+            </div>
+
+            <div
+              className={mobile ? "" : "flex-1 min-h-0"}
+              style={mobile ? { maxHeight: MOBILE_JOURNAL_MAX_HEIGHT, overflowY: "auto" } : { overflowY: "auto" }}
+            >
+              {filteredHistory.length === 0 ? (
+                <p className="text-sm text-center py-10" style={{ color: T.muted }}>
+                  {histSearchTrimmed ? "Không tìm thấy giao dịch nào phù hợp." : "Chưa có giao dịch thẻ nào trong khoảng thời gian này."}
+                </p>
+              ) : (
+                filteredHistory.map((r, idx) => {
+                  const meta = KIND_META[r.kind];
+                  const increase = isIncrease(r);
+                  const settled = r.kind === "charge_paid";
+                  const amountColor = settled ? T.muted : increase ? T.rust : T.green;
+                  const barColor = settled ? T.green : increase ? T.rust : T.green;
+                  const canDelete = r.kind === "payment" || r.kind === "cashback" || r.kind === "adjustment";
+                  return (
+                    <div key={r.id} className="flex items-center gap-3 px-4 py-3"
+                      style={idx !== filteredHistory.length - 1 ? { borderBottom: `1px solid ${T.border}` } : undefined}>
+                      <span className="w-1.5 h-8 rounded-full shrink-0" style={{ background: barColor }} />
+                      <div className="min-w-0 flex-1">
+                        <p className="text-sm font-medium truncate" title={r.label} style={{ color: T.ink }}>
+                          {r.label || "—"}{r.sub ? ` · ${r.sub}` : ""}
+                        </p>
+                        <p className="text-xs" style={{ color: T.muted }}>{formatDateVN(r.date)}</p>
+                      </div>
+                      <span className="shrink-0 font-semibold px-2 py-1 rounded-full text-[10.5px]" style={{ background: meta.bg, color: meta.fg }}>
+                        {meta.label}
+                      </span>
+                      <p className="text-sm font-semibold shrink-0 ff-mono" style={{ color: amountColor }}>
+                        {increase ? "+" : "−"}{mfmt(Math.abs(r.amount), hideAmounts)}
+                      </p>
+                      <div className="w-7 h-7 shrink-0 flex items-center justify-center">
+                        {canDelete && (
+                          <button onClick={() => setConfirmDeleteLedgerId(r.sourceId)} className="p-1.5 rounded-md" style={{ color: T.muted }}>
+                            <Trash2 size={14} />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        </div>
       </div>
 
       <ConfirmModal
         open={!!confirmDeleteLedgerId}
         title="Xoá bản ghi"
-        message="Xoá bản ghi này khỏi sổ cái thẻ tín dụng? Hành động này không ảnh hưởng tới giao dịch quẹt thẻ gốc."
+        message={
+          deletingPaidCount > 0
+            ? `Xoá bản ghi thanh toán này? ${deletingPaidCount} giao dịch trong bản ghi sẽ trở lại trạng thái chưa thanh toán (Thẻ tín dụng) và số tiền sẽ không còn bị trừ khỏi tài khoản.`
+            : "Xoá bản ghi này khỏi sổ cái thẻ tín dụng? Hành động này không ảnh hưởng tới giao dịch quẹt thẻ gốc."
+        }
         onConfirm={async () => { await onDeleteCreditLedgerEntry(confirmDeleteLedgerId); setConfirmDeleteLedgerId(null); }}
         onCancel={() => setConfirmDeleteLedgerId(null)}
       />
 
-      {/* Modal "Thanh toán dư nợ cuối kỳ" — luôn trả bằng chuyển khoản (thẻ tín dụng không có
-          khái niệm tiền mặt), trả ĐÚNG BẰNG "payoffAmount" (= dư nợ cuối kỳ đã chốt sao kê, KHÔNG
-          gồm phát sinh kỳ này) trong 1 lần. Dùng khuôn modal giống ConfirmModal nhưng có thêm
-          cảnh báo thiếu số dư, nên dựng riêng thay vì tái dùng ConfirmModal. */}
-      {payModalOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4"
-          style={{ background: "rgba(32,38,31,0.45)" }}
-          onClick={() => !payingDebt && setPayModalOpen(false)}
-        >
-          <div
-            className="rounded-2xl bg-white p-5 w-full max-w-sm"
-            style={{ boxShadow: "0 16px 40px rgba(32,38,31,0.25)" }}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <h3 className="text-sm font-semibold mb-2 ff-serif" style={{ color: T.ink, fontSize: 16 }}>Thanh toán dư nợ cuối kỳ</h3>
-            <p className="text-sm mb-3 leading-relaxed" style={{ color: T.muted }}>
-              Trả hết <span className="font-semibold ff-mono" style={{ color: T.ink }}>{mfmt(payoffAmount, hideAmounts)}</span> dư nợ cuối kỳ (phần
-              đã chốt sao kê) bằng chuyển khoản ngay hôm nay. Phát sinh của kỳ hiện tại (chưa chốt) sẽ không bị ảnh hưởng. Các giao dịch
-              quẹt thẻ thuộc kỳ này sẽ chuyển sang trạng thái "Thanh toán chuyển khoản" trong Nhật ký giao dịch.
-            </p>
-            <div className="flex items-center gap-1.5 text-xs mb-1 rounded-lg px-3 py-2" style={{ background: T.greenSoft, color: T.green }}>
-              <Landmark size={12} /> Trả từ Tài khoản ngân hàng (chuyển khoản)
-            </div>
-            {insufficientForPayoff && (
-              <p className="text-[11px] mb-3 mt-1" style={{ color: T.rust }}>
-                Tài khoản ngân hàng không đủ số dư — hiện chỉ còn {mfmt(walletBalances?.bank ?? 0, hideAmounts)}.
-              </p>
-            )}
-            <div className={`flex justify-end gap-2 ${insufficientForPayoff ? "" : "mt-4"}`}>
-              <button
-                type="button"
-                onClick={() => setPayModalOpen(false)}
-                className="rounded-lg border px-3.5 py-2 text-sm font-medium"
-                style={{ borderColor: T.border, color: T.muted, background: T.card }}
-              >
-                Hủy
-              </button>
-              <button
-                type="button"
-                onClick={confirmPayOff}
-                disabled={insufficientForPayoff || payingDebt}
-                className="rounded-lg px-3.5 py-2 text-sm font-medium text-white disabled:opacity-40 disabled:cursor-not-allowed"
-                style={{ background: T.inkSolid }}
-              >
-                {payingDebt ? "Đang xử lý..." : "Xác nhận thanh toán"}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <ConfirmModal
+        open={confirmPayOpen}
+        title="Thanh toán thẻ tín dụng"
+        message={`Thanh toán ${selectedPayable.length} giao dịch, tổng ${mfmt(payTotal, hideAmounts)}, bằng chuyển khoản vào ngày ${formatDateVN(payDate)}? Số tiền sẽ được trừ khỏi tài khoản ngân hàng và các giao dịch này chuyển sang "Thanh toán chuyển khoản" trong Nhật ký giao dịch.`}
+        confirmLabel={paying ? "Đang xử lý..." : "Thanh toán"}
+        confirmColor={T.inkSolid}
+        onConfirm={confirmPay}
+        onCancel={() => !paying && setConfirmPayOpen(false)}
+      />
     </div>
   );
 }
@@ -3653,7 +3784,7 @@ function EntryTab({
 
 // ---------- Ví tiền: badge hình thức thanh toán + panel chuyển đổi tiền mặt <-> ngân hàng ----------
 // "creditPaid": CHỈ có ý nghĩa khi method==="credit" — true khi khoản quẹt thẻ này đã được gộp
-// trả qua nút "Thanh toán toàn bộ dư nợ" ở tab Thẻ tín dụng (xem payOffCreditCardDebt). Badge
+// thanh toán ở panel "Chức năng thẻ" của tab Thẻ tín dụng (xem payCreditTransactions). Badge
 // đổi sang "Thanh toán chuyển khoản" để phản ánh đúng trạng thái MỚI trong Nhật ký giao dịch,
 // nhưng KHÔNG đổi giá trị paymentMethod gốc — "Lịch sử thẻ tín dụng" vẫn giữ nguyên như cũ.
 function PaymentMethodBadge({ method, creditPaid }) {
@@ -4858,60 +4989,66 @@ export default function App() {
     setCreditLedger((prev) => [mapCreditLedgerRow(data), ...prev]);
   };
 
-  // ---------- "Thanh toán" dư nợ CUỐI KỲ thẻ tín dụng (nút ở "Khả năng thanh toán") ----------
-  // Khác với "Trả nợ" (người dùng tự gõ số tiền bất kỳ), nút này trả đúng phần dư nợ ĐÃ CHỐT SAO
-  // KÊ (lastClosed.amount) trong 1 lần bấm — KHÔNG đụng tới "phát sinh kỳ này" (chưa chốt), vì
-  // phần đó chưa tới hạn trả, sẽ tự gộp thành dư nợ cuối kỳ ở lần chốt sao kê kế tiếp. Gồm 2 bước:
-  //   1) Ghi 1 bản ghi "payment" vào sổ cái (fin_credit_card_ledger), luôn wallet="bank" (thẻ tín
-  //      dụng không có khái niệm tiền mặt) — cơ chế y hệt "Trả nợ" đã có sẵn (xem
-  //      addCreditLedgerEntry/walletBalances): rút tiền THẬT khỏi tài khoản ngân hàng ĐÚNG VÀO HÔM
-  //      NAY, và tự động làm dư nợ cuối kỳ về 0 (vì computeCreditDebt = tổng quẹt thẻ − tổng đã
-  //      trả, nên trả đủ phần đã chốt = phần đó về 0).
-  //   2) Đánh dấu credit_paid=true cho các giao dịch quẹt thẻ (fin_transactions, paymentMethod
-  //      ="credit") THUỘC kỳ đã chốt (ngày < ngày bắt đầu kỳ hiện tại, current.start) và đang CHƯA
-  //      đánh dấu — CHỈ để đổi NHÃN hiển thị ở "Nhật ký giao dịch" (từ "Thẻ tín dụng" sang "Thanh
-  //      toán chuyển khoản"), KHÔNG đổi paymentMethod — nên "Lịch sử thẻ tín dụng" ở tab này (lọc
-  //      theo paymentMethod==="credit") không hề bị ảnh hưởng, và walletBalances/Tổng chi tiêu các
-  //      tháng cũ cũng không bị tính trùng lần 2 (tiền chỉ được trừ đúng 1 lần, ở bước 1, vào đúng
-  //      ngày hôm nay — không lùi về ngày giao dịch gốc). Giao dịch của kỳ hiện tại (chưa chốt)
-  //      KHÔNG bị đánh dấu — đúng với việc chúng chưa được trả.
-  // Yêu cầu cột "credit_paid" (boolean) đã có trên bảng fin_transactions — xem README mục
-  // "Cập nhật schema cho tính năng Thanh toán thẻ".
-  const payOffCreditCardDebt = async () => {
+  // ---------- THANH TOÁN thẻ tín dụng theo TỪNG GIAO DỊCH (panel "Chức năng thẻ") ----------
+  // Người dùng chọn 1 hoặc nhiều khoản quẹt thẻ THUỘC KỲ ĐÃ CHỐT SAO KÊ (ngày < ngày bắt đầu kỳ
+  // hiện tại) chưa thanh toán, rồi trả bằng chuyển khoản. Gồm 2 bước (cơ chế y hệt nút "Thanh toán
+  // toàn bộ dư nợ" cũ, chỉ khác là chọn được từng khoản):
+  //   1) Ghi 1 bản ghi "payment" vào sổ cái (wallet="bank") bằng TỔNG các khoản đã chọn — rút tiền
+  //      THẬT khỏi tài khoản ngân hàng vào đúng ngày thanh toán và giảm dư nợ thẻ. Ghi chú có đính
+  //      kèm id các giao dịch (xem buildCreditPaymentNote) để xoá bản ghi thì hoàn tác được.
+  //   2) Đánh dấu credit_paid=true cho các giao dịch đó — đổi nhãn ở Nhật ký giao dịch sang "Thanh
+  //      toán chuyển khoản" và loại chúng khỏi danh sách "cần thanh toán". KHÔNG đổi paymentMethod
+  //      gốc nên tiền chỉ bị trừ đúng 1 lần (ở bước 1), không lùi về ngày giao dịch gốc.
+  // Trả về true nếu thành công. Yêu cầu cột "credit_paid" (boolean) trên fin_transactions.
+  const payCreditTransactions = async ({ txIds, date }) => {
     const today = todayISO();
     const status = getCreditCardStatus(transactions, creditCardSettings, today, creditLedger);
-    const amount = status.lastClosed.amount;
-    if (amount <= 0) return;
+    if (!status) return false;
+    const idSet = new Set((txIds || []).map(String));
+    const txs = transactions.filter(
+      (t) => idSet.has(String(t.id)) && t.paymentMethod === "credit" && t.type === "expense" && !t.creditPaid && t.date < status.current.start
+    );
+    if (txs.length === 0) return false;
+    const amount = txs.reduce((s, t) => s + t.amount, 0);
     if (amount > walletBalances.bank) {
-      alert("Tài khoản ngân hàng không đủ số dư để thanh toán dư nợ cuối kỳ.");
-      return;
+      alert("Tài khoản ngân hàng không đủ số dư để thanh toán các giao dịch đã chọn.");
+      return false;
     }
-    if (!supabase) { setLoadError("Chưa cấu hình Supabase — không thể lưu bản ghi này."); return; }
-    const payload = { type: "payment", date: today, amount, wallet: "bank", note: "Thanh toán dư nợ cuối kỳ" };
+    if (!supabase) { setLoadError("Chưa cấu hình Supabase — không thể lưu bản ghi này."); return false; }
+    const payload = { type: "payment", date: date || today, amount, wallet: "bank", note: buildCreditPaymentNote(txs) };
     const { data: ledgerRow, error: ledgerErr } = await supabase.from("fin_credit_card_ledger").insert(payload).select().single();
-    if (ledgerErr) { setLoadError(ledgerErr.message); return; }
+    if (ledgerErr) { setLoadError(ledgerErr.message); return false; }
     setCreditLedger((prev) => [mapCreditLedgerRow(ledgerRow), ...prev]);
 
-    const unpaidIds = transactions
-      .filter((t) => t.paymentMethod === "credit" && t.type === "expense" && !t.creditPaid && t.date < status.current.start)
-      .map((t) => t.id);
-    if (unpaidIds.length > 0) {
-      const { error: updErr } = await supabase.from("fin_transactions").update({ credit_paid: true }).in("id", unpaidIds);
-      if (updErr) {
-        // Bản ghi "payment" ở trên đã lưu thành công (dư nợ đã về 0) — lỗi ở đây chỉ ảnh hưởng
-        // tới việc đổi NHÃN hiển thị trong Nhật ký, nên báo riêng, không rollback bước 1.
-        setLoadError(`Đã ghi nhận thanh toán, nhưng chưa đổi được trạng thái hiển thị ở Nhật ký giao dịch: ${updErr.message}`);
-      } else {
-        setTransactions((prev) => prev.map((t) => (unpaidIds.includes(t.id) ? { ...t, creditPaid: true } : t)));
-      }
+    const ids = txs.map((t) => t.id);
+    const { error: updErr } = await supabase.from("fin_transactions").update({ credit_paid: true }).in("id", ids);
+    if (updErr) {
+      // Bản ghi "payment" ở trên đã lưu thành công (dư nợ đã giảm) — lỗi ở đây chỉ ảnh hưởng tới
+      // việc đổi NHÃN hiển thị, nên báo riêng, không rollback bước 1.
+      setLoadError(`Đã ghi nhận thanh toán, nhưng chưa đổi được trạng thái hiển thị ở Nhật ký giao dịch: ${updErr.message}`);
+    } else {
+      setTransactions((prev) => prev.map((t) => (ids.includes(t.id) ? { ...t, creditPaid: true } : t)));
     }
+    return true;
   };
 
+  // Xoá 1 bản ghi sổ cái. Nếu là bản ghi THANH TOÁN theo giao dịch (có ⟦id…⟧ trong ghi chú) thì
+  // trả các giao dịch đó về trạng thái chưa thanh toán (credit_paid=false) để thanh toán lại được.
   const deleteCreditLedgerEntry = async (id) => {
+    const entry = creditLedger.find((e) => e.id === id);
+    const paidIds = entry && entry.type === "payment" ? parseCreditPaymentNote(entry.note).txIds : [];
     setCreditLedger((prev) => prev.filter((e) => e.id !== id));
     if (!supabase) return;
     const { error } = await supabase.from("fin_credit_card_ledger").delete().eq("id", id);
-    if (error) setLoadError(error.message);
+    if (error) { setLoadError(error.message); return; }
+    if (paidIds.length > 0) {
+      const { error: updErr } = await supabase.from("fin_transactions").update({ credit_paid: false }).in("id", paidIds);
+      if (updErr) {
+        setLoadError(`Đã xoá bản ghi thanh toán, nhưng chưa trả được trạng thái các giao dịch về "chưa thanh toán": ${updErr.message}`);
+      } else {
+        setTransactions((prev) => prev.map((t) => (paidIds.includes(String(t.id)) ? { ...t, creditPaid: false } : t)));
+      }
+    }
   };
 
   const upsertBudget = async (budgetMonth, category, amount) => {
@@ -5103,9 +5240,10 @@ export default function App() {
           creditLedger={creditLedger}
           onAddCreditLedgerEntry={addCreditLedgerEntry}
           onDeleteCreditLedgerEntry={deleteCreditLedgerEntry}
-          onPayOffCreditCardDebt={payOffCreditCardDebt}
+          onPayCreditTransactions={payCreditTransactions}
           walletBalances={walletBalances}
           hideAmounts={hideAmounts}
+          month={month}
           viewMode={viewMode === "app" ? "app" : "web"}
         />
       </div>
