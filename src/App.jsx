@@ -1072,7 +1072,41 @@ function OverviewTab({ transactions, month, budgets, categories, hideAmounts, vi
     () => computeCumulativeBalanceUpTo(transactions, monthEnd(month)),
     [transactions, month]
   );
-  const balance = cumulativeBalance;
+
+  // ---- Gộp THẺ TÍN DỤNG vào 2 KPI "Tổng chi tiêu" và "Số dư tháng này" (chỉ đổi phần HIỂN THỊ
+  // của 2 thẻ này; biểu đồ danh mục, Thu/chi theo ngày, ngân sách, "Chưa phân bổ" vẫn loại thẻ
+  // tín dụng như cũ nên txMonth/totalExpense bên trên được giữ nguyên) ----
+  // 1) Tổng chi tiêu = chi tiền mặt/chuyển khoản + các khoản QUẸT THẺ trong CÙNG THÁNG LỊCH
+  //    (tính theo ngày quẹt). KHÔNG dùng "Phát sinh kỳ này" (spendThisCycle): con số đó tính theo
+  //    kỳ sao kê, luôn lấy mốc "hôm nay" và reset về 0 sau ngày chốt — dùng nó sẽ làm KPI tụt
+  //    xuống đúng ngày chốt dù khoản nợ vẫn còn đó.
+  const creditExpenseMonth = useMemo(
+    () => transactions
+      .filter((t) => t.date.startsWith(month) && t.paymentMethod === "credit" && t.type === "expense")
+      .reduce((s, t) => s + t.amount, 0),
+    [transactions, month]
+  );
+  const totalExpenseAll = totalExpense + creditExpenseMonth;
+  // 2) Số dư tháng này = tiền thật đang có (tiền mặt + tài khoản) TRỪ TỔNG DƯ NỢ THẺ, cả 2 vế đều
+  //    tính lũy kế đến hết tháng đang xem. Dùng tổng dư nợ (computeCreditDebt — gồm cả phần đã
+  //    chốt chưa trả) chứ không dùng riêng phần "phát sinh kỳ này", nên qua ngày chốt sao kê số
+  //    này KHÔNG đổi; khi trả thẻ từ tài khoản thì tiền thật và dư nợ cùng giảm nên cũng KHÔNG đổi.
+  //    "Tiền thật" ở đây đã trừ các khoản TRẢ NỢ thẻ trong sổ cái (computeCumulativeBalanceUpTo
+  //    chỉ tính từ giao dịch nên không trừ khoản này) — khớp với "Tiền mặt hiện có" + "Tiền trong
+  //    tài khoản" ở tháng hiện tại.
+  const balanceCutoff = monthEnd(month);
+  const creditPaymentsToDate = useMemo(
+    () => (creditLedger || [])
+      .filter((e) => e.type === "payment" && e.date <= balanceCutoff)
+      .reduce((s, e) => s + e.amount, 0),
+    [creditLedger, balanceCutoff]
+  );
+  const creditDebtAtCutoff = useMemo(
+    () => computeCreditDebt(transactions, creditLedger, balanceCutoff, null),
+    [transactions, creditLedger, balanceCutoff]
+  );
+  const realCash = cumulativeBalance - creditPaymentsToDate;
+  const netBalance = realCash - creditDebtAtCutoff;
 
   // 2 KPI "mượn" từ tab Thẻ tín dụng để xem nhanh ngay ở Tổng quan, KHÔNG tính lại công thức —
   // gọi thẳng đúng hàm getCreditCardStatus dùng chung với tab "Thẻ tín dụng" nên luôn khớp nhau.
@@ -1255,8 +1289,34 @@ function OverviewTab({ transactions, month, budgets, categories, hideAmounts, vi
           }
         />
         <KpiCard icon={PiggyBank} label={unallocatedBudget < 0 ? "Ngân sách vượt thu nhập" : "Chưa phân bổ"} value={mfmt(Math.abs(unallocatedBudget), hideAmounts)} accent={unallocatedBudget < 0 ? T.rust : T.olive} />
-        <KpiCard icon={TrendingDown} label="Tổng chi tiêu" value={mfmt(totalExpense, hideAmounts)} accent={T.rust} />
-        <KpiCard icon={Wallet} label="Số dư tháng này" value={mfmt(balance, hideAmounts)} accent={balance >= 0 ? T.green : T.rust} />
+        <KpiCard
+          icon={TrendingDown}
+          label="Tổng chi tiêu"
+          value={mfmt(totalExpenseAll, hideAmounts)}
+          accent={T.rust}
+          breakdown={
+            creditExpenseMonth > 0
+              ? [
+                  { label: "Tiền mặt + chuyển khoản", value: mfmt(totalExpense, hideAmounts) },
+                  { label: "Thẻ tín dụng", value: mfmt(creditExpenseMonth, hideAmounts) },
+                ]
+              : null
+          }
+        />
+        <KpiCard
+          icon={Wallet}
+          label="Số dư tháng này"
+          value={mfmt(netBalance, hideAmounts)}
+          accent={netBalance >= 0 ? T.green : T.rust}
+          breakdown={
+            creditDebtAtCutoff !== 0
+              ? [
+                  { label: "Tiền mặt + tài khoản", value: mfmt(realCash, hideAmounts) },
+                  { label: "Dư nợ thẻ tín dụng", value: mfmt(-creditDebtAtCutoff, hideAmounts) },
+                ]
+              : null
+          }
+        />
         {walletBalances && (
           <>
             <KpiCard icon={Banknote} label="Tiền mặt hiện có" value={mfmt(walletBalances.cash, hideAmounts)} accent={walletBalances.cash < 0 ? T.rust : T.olive} />
