@@ -1872,15 +1872,14 @@ function CreditCardTab({
 
   return (
     <div className="space-y-4">
-      {/* 5 KPI: Dư nợ cuối kỳ / Phát sinh kỳ này / Dư nợ hiện tại / Hạn mức còn lại / Khả năng thanh toán */}
-      <div className={`grid gap-3 items-stretch ${mobile ? "grid-cols-1" : "grid-cols-2 xl:grid-cols-5 auto-rows-fr"}`}>
+      {/* 4 KPI: Dư nợ cuối kỳ / Phát sinh kỳ này / Hạn mức còn lại / Khả năng thanh toán */}
+      <div className={`grid gap-3 items-stretch ${mobile ? "grid-cols-1" : "grid-cols-2 xl:grid-cols-4 auto-rows-fr"}`}>
         <KpiCard
           icon={CreditCard}
           label={lastClosed.overdue ? "Dư nợ cuối kỳ (QUÁ HẠN)" : "Dư nợ cuối kỳ"}
           value={mfmt(lastClosed.amount, hideAmounts)}
           accent={lastClosed.overdue ? T.rust : T.olive}
           breakdown={dueBreakdown}
-          valueClass="text-xl"
         />
         <KpiCard
           icon={TrendingUp}
@@ -1890,15 +1889,12 @@ function CreditCardTab({
           breakdown={[
             { label: "Chốt sao kê:", value: `${formatDateVN(current.closingDate)} (${closeDays <= 0 ? "hôm nay" : `còn ${closeDays} ngày`})`, stacked: true },
           ]}
-          valueClass="text-xl"
         />
-        <KpiCard icon={Wallet} label="Dư nợ hiện tại" value={mfmt(debtTotal, hideAmounts)} accent={debtTotal > 0 ? T.rust : T.green} valueClass="text-xl" />
         <KpiCard
           icon={CreditCard}
           label="Hạn mức còn lại"
           value={current.limit != null ? mfmt(current.available, hideAmounts) : "Không giới hạn"}
           accent={current.limit != null && current.available < 0 ? T.rust : T.sage}
-          valueClass="text-xl"
         />
         <KpiCard
           icon={Landmark}
@@ -1909,7 +1905,6 @@ function CreditCardTab({
             { label: "Tiền trong tài khoản", value: mfmt(bankBalance, hideAmounts) },
             { label: "Dư nợ cuối kỳ", value: mfmt(closedForRatio, hideAmounts) },
           ]}
-          valueClass="text-xl"
         />
       </div>
 
