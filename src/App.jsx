@@ -259,22 +259,48 @@ function getCreditCardStatus(transactions, settings, today, ledger) {
   // "Dư nợ hiện tại" = tổng dư nợ lũy kế thật (xem computeCreditDebt) — không reset mỗi kỳ, nên
   // trả nợ/hoàn tiền ở kỳ này tự động "mang theo" sang các kỳ sau.
   const totalDebt = computeCreditDebt(transactions, ledger, today, null);
-  // "Dư nợ cuối kỳ" (đã chốt, có hạn trả) = phần dư nợ KHÔNG thuộc kỳ đang mở — suy ra bằng
-  // cách lấy TỔNG dư nợ trừ đi phần vừa phát sinh trong kỳ đang mở, thay vì phải tự phân bổ
-  // từng khoản trả nợ/hoàn tiền cho đúng kỳ nào: cách này đơn giản và luôn cộng khớp tuyệt đối
-  // (cuối kỳ + phát sinh kỳ này = đúng bằng tổng).
-  const closedDebt = totalDebt - spendThisCycle;
+  // ---- CƠ CHẾ HOÀN TIỀN (cashback) ----
+  // Hoàn tiền KHÔNG phải khoản "trả bớt nợ ngay" mà là TIỀN CÓ TRONG THẺ, đi vào từ ngày hoàn tiền:
+  //  (1) Từ ngày hoàn tiền: hạn mức khả dụng tăng thêm đúng bằng số hoàn (có thể vượt hạn mức, VD
+  //      30tr + 100k = 30tr100k) — điều này đã đúng sẵn vì totalDebt ở trên đã trừ hoàn tiền.
+  //  (2) Hoàn tiền có ngày thuộc KỲ ĐANG MỞ (chưa chốt sao kê) = "hoàn tiền chờ trừ nợ" (pendingCredit):
+  //      CHƯA trừ vào dư nợ cuối kỳ. Đến khi chốt sao kê (qua ngày chốt, kỳ đó thành kỳ đã chốt) thì
+  //      nó TỰ ĐỘNG trừ vào dư nợ cuối kỳ → số phải trả giảm đúng bằng số hoàn tiền.
+  //  Vì vậy ngày hoàn tiền người dùng nhập quyết định nó thuộc kỳ nào (VD chốt ngày 16, hoàn tiền
+  //  ghi nhận ngày 17 thì thuộc kỳ mới và sẽ được trừ ở lần chốt kế tiếp).
+  const pendingCredit = (ledger || [])
+    .filter((e) => e.type === "cashback" && e.date >= cur.cycleStart && e.date <= today)
+    .reduce((s, e) => s + e.amount, 0);
+  // "Dư nợ cuối kỳ" (đã chốt, có hạn trả) = phần dư nợ KHÔNG thuộc kỳ đang mở — suy ra bằng cách
+  // lấy TỔNG dư nợ trừ đi phần phát sinh trong kỳ đang mở, rồi CỘNG LẠI hoàn tiền chờ trừ nợ (vì
+  // totalDebt đã trừ nó rồi nhưng nó chưa được phép trừ vào dư nợ chốt). Không bao giờ âm: nếu tiền
+  // hoàn nhiều hơn dư nợ chốt thì phần dư vẫn nằm trong hạn mức và tự trừ tiếp ở các kỳ sau.
+  const closedDebtRaw = totalDebt - spendThisCycle + pendingCredit;
+  const closedDebt = Math.max(0, closedDebtRaw);
+  // Tổng quẹt thẻ thuộc kỳ ĐÃ CHỐT mà chưa thanh toán (danh sách "cần thanh toán" ở panel Chức năng
+  // thẻ). Chênh lệch giữa nó và dư nợ cuối kỳ chính là TIỀN HOÀN KHẢ DỤNG để trừ khi thanh toán.
+  const unpaidClosed = transactions
+    .filter((t) => t.paymentMethod === "credit" && t.type === "expense" && !t.creditPaid && t.date < cur.cycleStart)
+    .reduce((s, t) => s + t.amount, 0);
+  const refundAvailable = Math.min(unpaidClosed, Math.max(0, unpaidClosed - closedDebtRaw));
   // Ngày cuối cùng của kỳ TRƯỚC kỳ hiện tại = ngay trước ngày bắt đầu kỳ hiện tại.
   const [cy, cm, cd] = cur.cycleStart.split("-").map(Number);
   const prevCloseEnd = localISODate(new Date(cy, cm - 1, cd - 1));
   const prevCycle = creditCycleForDate(prevCloseEnd, closingDay);
   const [dy, dm, dd] = prevCloseEnd.split("-").map(Number);
   const dueDate = localISODate(new Date(dy, dm - 1, dd + graceDays));
+  // Hoàn tiền có ngày nằm trong kỳ VỪA CHỐT (đã được trừ vào dư nợ cuối kỳ ở lần chốt gần nhất).
+  const refundApplied = (ledger || [])
+    .filter((e) => e.type === "cashback" && e.date >= prevCycle.cycleStart && e.date <= prevCloseEnd)
+    .reduce((s, e) => s + e.amount, 0);
   return {
+    refundAvailable,
+    unpaidClosed,
     current: {
       start: cur.cycleStart,
       closingDate: cur.closingDate,
       spendThisCycle,
+      pendingCredit,
       limit,
       totalDebt,
       // "Hạn mức còn lại" tính theo TỔNG dư nợ (không chỉ riêng kỳ này) — khớp đúng cách hạn
@@ -285,6 +311,7 @@ function getCreditCardStatus(transactions, settings, today, ledger) {
       start: prevCycle.cycleStart,
       end: prevCloseEnd,
       amount: closedDebt,
+      refundApplied,
       dueDate,
       overdue: closedDebt > 0 && today > dueDate,
     },
@@ -577,17 +604,54 @@ const CREDIT_PAY_IDS_RE = /\s*⟦([^⟧]*)⟧\s*$/;
 function parseCreditPaymentNote(note) {
   const raw = note || "";
   const m = raw.match(CREDIT_PAY_IDS_RE);
+  const text = raw.replace(CREDIT_PAY_IDS_RE, "");
+  // Ghi chú riêng của người dùng nằm sau " — " (xem buildCreditPaymentNote) — dùng khi SỬA bản ghi.
+  const i = text.indexOf(" — ");
   return {
-    text: raw.replace(CREDIT_PAY_IDS_RE, ""),
+    text,
     txIds: m ? m[1].split(",").map((x) => x.trim()).filter(Boolean) : [],
+    userNote: i >= 0 ? text.slice(i + 3) : "",
   };
 }
-function buildCreditPaymentNote(txs, extraNote) {
+function buildCreditPaymentNote(txs, extraNote, refundUsed) {
   const names = txs.slice(0, 3).map((t) => (t.subcategory ? `${t.category} · ${t.subcategory}` : t.category));
   const more = txs.length > 3 ? `, +${txs.length - 3} giao dịch khác` : "";
   const head = txs.length === 1 ? "Thanh toán" : `Thanh toán ${txs.length} giao dịch`;
+  const refund = refundUsed > 0 ? ` (trừ hoàn tiền ${fmt(refundUsed)})` : "";
   const extra = extraNote ? ` — ${extraNote}` : "";
-  return `${head}: ${names.join(", ")}${more}${extra} ⟦${txs.map((t) => t.id).join(",")}⟧`;
+  return `${head}: ${names.join(", ")}${more}${refund}${extra} ⟦${txs.map((t) => t.id).join(",")}⟧`;
+}
+// KẾ HOẠCH thanh toán thẻ cho tập giao dịch đã chọn — dùng chung cho màn hình (hiển thị) và các hàm
+// lưu (payCreditTransactions / updateCreditPayment) để hai bên luôn cho CÙNG một kết quả:
+//  - payable: các quẹt thẻ của kỳ đã chốt mà chưa thanh toán (có thể chọn để thanh toán);
+//  - gross: tổng tiền các giao dịch đã chọn; refundUsed: tiền hoàn khả dụng được TỰ ĐỘNG trừ vào;
+//  - transfer: số tiền thật phải chuyển khoản = gross − refundUsed;
+//  - bankAvailable: tiền trong tài khoản dùng được (khi SỬA 1 bản ghi thì cộng lại phần bản ghi đó
+//    đã trừ) — excludeEntryId = tính "như thể bản ghi đang sửa chưa từng tồn tại".
+function planCreditPayment({ transactions, ledger, settings, today, txIds, excludeEntryId, bankBalance }) {
+  let txs = transactions;
+  let led = ledger || [];
+  let freedBank = 0;
+  let oldIds = [];
+  if (excludeEntryId != null) {
+    const entry = led.find((e) => e.id === excludeEntryId);
+    if (entry) {
+      oldIds = parseCreditPaymentNote(entry.note).txIds;
+      led = led.filter((e) => e.id !== excludeEntryId);
+      txs = transactions.map((t) => (oldIds.includes(String(t.id)) ? { ...t, creditPaid: false } : t));
+      if (entry.wallet === "bank") freedBank = entry.amount;
+    }
+  }
+  const status = getCreditCardStatus(txs, settings, today, led);
+  if (!status) return { status: null, payable: [], selected: [], gross: 0, refundAvailable: 0, refundUsed: 0, transfer: 0, oldIds, bankAvailable: bankBalance + freedBank };
+  const idSet = new Set((txIds || []).map(String));
+  const payable = txs
+    .filter((t) => t.paymentMethod === "credit" && t.type === "expense" && !t.creditPaid && t.date < status.current.start)
+    .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+  const selected = payable.filter((t) => idSet.has(String(t.id)));
+  const gross = selected.reduce((s, t) => s + t.amount, 0);
+  const refundUsed = Math.min(status.refundAvailable, gross);
+  return { status, payable, selected, gross, refundAvailable: status.refundAvailable, refundUsed, transfer: gross - refundUsed, oldIds, bankAvailable: bankBalance + freedBank };
 }
 // Chuẩn hoá chuỗi để tìm kiếm không phân biệt hoa/thường và dấu tiếng Việt.
 function normalizeSearchVN(s) {
@@ -1666,6 +1730,7 @@ function OverviewTab({ transactions, month, budgets, categories, hideAmounts, vi
 function CreditCardTab({
   transactions, creditCardSettings, onUpsertCreditCardSettings,
   creditLedger, onAddCreditLedgerEntry, onDeleteCreditLedgerEntry, onPayCreditTransactions,
+  onUpdateCreditPayment, onUpdateCreditLedgerEntry,
   walletBalances, hideAmounts, month, viewMode = "web",
 }) {
   const mobile = viewMode === "app";
@@ -1732,6 +1797,14 @@ function CreditCardTab({
     return null;
   }, [lastClosed.amount, lastClosed.dueDate, lastClosed.overdue, dueDays, current.spendThisCycle, currentDueDate, currentDueDays]);
 
+  // Thêm dòng "Đã trừ hoàn tiền" (hoàn tiền thuộc kỳ vừa chốt đã được trừ vào dư nợ cuối kỳ) để thấy
+  // tiền hoàn đã đi vào đâu.
+  const closedBreakdown = useMemo(() => {
+    const rows = dueBreakdown ? [...dueBreakdown] : [];
+    if (lastClosed.refundApplied > 0) rows.push({ label: "Đã trừ hoàn tiền", value: `−${mfmt(lastClosed.refundApplied, hideAmounts)}` });
+    return rows.length > 0 ? rows : null;
+  }, [dueBreakdown, lastClosed.refundApplied, hideAmounts]);
+
   // ---------- KPI "Khả năng thanh toán" = Tiền trong tài khoản / Dư nợ cuối kỳ ----------
   // Thẻ tín dụng chỉ trả bằng chuyển khoản nên tử số là TIỀN TRONG TÀI KHOẢN (không tính tiền mặt).
   // Chưa có dư nợ cuối kỳ (mẫu số = 0) thì chưa có gì để so sánh → hiện "—".
@@ -1742,56 +1815,108 @@ function CreditCardTab({
   // ---------- Chức năng thẻ: Thanh toán (theo từng giao dịch) / Hoàn tiền ----------
   const [fnTab, setFnTab] = useState("pay"); // "pay" | "refund"
   const isPayMode = fnTab === "pay";
+  const fnPanelRef = useRef(null);
+  // Đang SỬA 1 bản ghi thanh toán / hoàn tiền trong Lịch sử thẻ? { kind: "payment" | "refund", id }.
+  // Khoản QUẸT THẺ không sửa ở đây — sửa ở tab Ghi chép thu chi.
+  const [editing, setEditing] = useState(null);
+  const editingPayEntry = editing && editing.kind === "payment" ? (creditLedger || []).find((e) => e.id === editing.id) || null : null;
+  // Bản ghi đang sửa không còn (VD vừa bị xoá) → thoát chế độ sửa.
+  useEffect(() => {
+    if (editing && !(creditLedger || []).some((e) => e.id === editing.id)) setEditing(null);
+  }, [creditLedger, editing]);
 
-  // Giao dịch CÓ THỂ thanh toán = quẹt thẻ thuộc kỳ ĐÃ CHỐT sao kê (ngày < ngày bắt đầu kỳ hiện
-  // tại) và chưa được thanh toán. Giao dịch của kỳ đang mở chưa tới ngày chốt nên chưa hiện ở đây.
-  const payableTx = useMemo(
-    () =>
-      transactions
-        .filter((t) => t.paymentMethod === "credit" && t.type === "expense" && !t.creditPaid && t.date < current.start)
-        .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0)),
-    [transactions, current.start]
-  );
   const [selectedIds, setSelectedIds] = useState([]);
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [payDate, setPayDate] = useState(todayISO());
   const [payNote, setPayNote] = useState("");
   const [confirmPayOpen, setConfirmPayOpen] = useState(false);
   const [paying, setPaying] = useState(false);
-  // Chỉ giữ những id còn nằm trong danh sách có thể thanh toán (VD vừa thanh toán xong, hoặc giao
-  // dịch bị sửa/xoá ở tab khác) để tổng tiền luôn đúng.
-  const selectedPayable = useMemo(() => payableTx.filter((t) => selectedIds.includes(t.id)), [payableTx, selectedIds]);
-  const payTotal = selectedPayable.reduce((s, t) => s + t.amount, 0);
-  const allSelected = payableTx.length > 0 && selectedPayable.length === payableTx.length;
-  const insufficientForPay = payTotal > bankBalance;
-  const payDateValid = !!payDate && payDate >= lastClosed.end && payDate <= todayISO();
-  const canPay = selectedPayable.length > 0 && !insufficientForPay && payDateValid && !paying;
-  const toggleSelected = (id) => setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
-  const toggleAll = () => setSelectedIds(allSelected ? [] : payableTx.map((t) => t.id));
-  const confirmPay = async () => {
-    if (!canPay) return;
-    setPaying(true);
-    const ok = await onPayCreditTransactions({ txIds: selectedPayable.map((t) => t.id), date: payDate, note: payNote.trim() });
-    setPaying(false);
-    setConfirmPayOpen(false);
-    if (ok) { setSelectedIds([]); setDropdownOpen(false); setPayNote(""); }
-  };
-
-  // Hoàn tiền: ghi vào SỔ CÁI thẻ (cashback) — giảm dư nợ thẻ, KHÔNG cộng thẳng vào tài khoản.
   const [refundDate, setRefundDate] = useState(todayISO());
   const [refundAmount, setRefundAmount] = useState("");
   const [refundNote, setRefundNote] = useState("");
   const [submittingRefund, setSubmittingRefund] = useState(false);
+
+  // KẾ HOẠCH thanh toán (cùng hàm với lúc lưu): giao dịch có thể chọn, tổng tiền, TIỀN HOÀN được tự
+  // động trừ, số tiền thật phải chuyển khoản. Khi đang SỬA 1 bản ghi thanh toán thì tính như thể bản
+  // ghi đó chưa tồn tại (các giao dịch của nó hiện lại trong danh sách, đã tick sẵn).
+  const plan = useMemo(
+    () =>
+      planCreditPayment({
+        transactions, ledger: creditLedger, settings: creditCardSettings, today: todayISO(),
+        txIds: selectedIds, excludeEntryId: editingPayEntry ? editingPayEntry.id : null, bankBalance,
+      }),
+    [transactions, creditLedger, creditCardSettings, selectedIds, editingPayEntry, bankBalance]
+  );
+  const payableTx = plan.payable;
+  const selectedPayable = plan.selected;
+  const payTotal = plan.gross;
+  const refundUsed = plan.refundUsed;
+  const payTransfer = plan.transfer;
+  const allSelected = payableTx.length > 0 && selectedPayable.length === payableTx.length;
+  const insufficientForPay = payTransfer > plan.bankAvailable;
+  // Thanh toán mới phải từ ngày chốt sao kê trở đi; khi SỬA bản ghi cũ thì chỉ cần không ở tương lai.
+  const payDateValid = !!payDate && payDate <= todayISO() && (!!editingPayEntry || payDate >= lastClosed.end);
+  const canPay = selectedPayable.length > 0 && !insufficientForPay && payDateValid && !paying;
+  const toggleSelected = (id) => setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  const toggleAll = () => setSelectedIds(allSelected ? [] : payableTx.map((t) => t.id));
+
+  const resetPayForm = () => { setSelectedIds([]); setDropdownOpen(false); setPayNote(""); setPayDate(todayISO()); };
+  const resetRefundForm = () => { setRefundAmount(""); setRefundNote(""); setRefundDate(todayISO()); };
+  const cancelEdit = () => { setEditing(null); resetPayForm(); resetRefundForm(); };
+  // Bấm nút sửa ở Lịch sử thẻ → nạp bản ghi vào panel "Chức năng thẻ" để sửa.
+  const startEditEntry = (entryId) => {
+    const entry = (creditLedger || []).find((e) => e.id === entryId);
+    if (!entry) return;
+    if (entry.type === "payment") {
+      const parsed = parseCreditPaymentNote(entry.note);
+      if (parsed.txIds.length === 0) return; // bản ghi trả nợ kiểu cũ (không gắn giao dịch) — chỉ xoá được
+      const idSet = new Set(parsed.txIds);
+      resetRefundForm();
+      setSelectedIds(transactions.filter((t) => idSet.has(String(t.id))).map((t) => t.id));
+      setPayDate(entry.date);
+      setPayNote(parsed.userNote);
+      setDropdownOpen(false);
+      setFnTab("pay");
+      setEditing({ kind: "payment", id: entryId });
+    } else if (entry.type === "cashback") {
+      resetPayForm();
+      setRefundDate(entry.date);
+      setRefundAmount(String(entry.amount));
+      setRefundNote(entry.note || "");
+      setFnTab("refund");
+      setEditing({ kind: "refund", id: entryId });
+    } else return;
+    fnPanelRef.current?.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
+  };
+
+  const confirmPay = async () => {
+    if (!canPay) return;
+    setPaying(true);
+    const payload = { txIds: selectedPayable.map((t) => t.id), date: payDate, note: payNote.trim() };
+    const ok = editingPayEntry
+      ? await onUpdateCreditPayment({ entryId: editingPayEntry.id, ...payload })
+      : await onPayCreditTransactions(payload);
+    setPaying(false);
+    setConfirmPayOpen(false);
+    if (ok) { setEditing(null); resetPayForm(); }
+  };
+
+  // Hoàn tiền: ghi vào SỔ CÁI thẻ (cashback) — là tiền có trong thẻ: tăng hạn mức khả dụng ngay từ
+  // ngày hoàn tiền và tự trừ vào dư nợ cuối kỳ khi chốt sao kê (không cộng thẳng vào tài khoản).
   const refundNum = Number(refundAmount) || 0;
   const canRefund = refundNum > 0 && !!refundDate && !submittingRefund;
   const submitRefund = async (e) => {
     e.preventDefault();
     if (!canRefund) return;
     setSubmittingRefund(true);
-    await onAddCreditLedgerEntry({ type: "cashback", date: refundDate, amount: refundNum, note: refundNote });
+    if (editing && editing.kind === "refund") {
+      await onUpdateCreditLedgerEntry(editing.id, { date: refundDate, amount: refundNum, note: refundNote.trim() });
+    } else {
+      await onAddCreditLedgerEntry({ type: "cashback", date: refundDate, amount: refundNum, note: refundNote });
+    }
     setSubmittingRefund(false);
-    setRefundAmount("");
-    setRefundNote("");
+    setEditing(null);
+    resetRefundForm();
   };
 
   // ---------- Lịch sử thẻ: lọc theo THÁNG đang chọn + tìm kiếm + khoảng ngày + xuất CSV ----------
@@ -1813,9 +1938,13 @@ function CreditCardTab({
         label: t.category, sub: t.subcategory, sourceId: t.id,
       }));
     const ledgerRows = (creditLedger || []).map((e) => {
-      const text = e.type === "payment" ? parseCreditPaymentNote(e.note).text : e.note;
+      const parsed = e.type === "payment" ? parseCreditPaymentNote(e.note) : null;
+      const text = parsed ? parsed.text : e.note;
       const fallback = e.type === "payment" ? "Thanh toán thẻ tín dụng" : e.type === "cashback" ? "Hoàn tiền" : "Điều chỉnh";
-      return { id: `ledger-${e.id}`, kind: e.type, date: e.date, amount: e.amount, label: text || fallback, sourceId: e.id };
+      // Sửa được: bản ghi THANH TOÁN theo giao dịch (có id giao dịch đính kèm) và HOÀN TIỀN.
+      // Quẹt thẻ sửa ở tab Ghi chép thu chi; trả nợ kiểu cũ / điều chỉnh chỉ xoá được.
+      const editable = e.type === "cashback" || (parsed != null && parsed.txIds.length > 0);
+      return { id: `ledger-${e.id}`, kind: e.type, date: e.date, amount: e.amount, label: text || fallback, sourceId: e.id, editable };
     });
     return [...charges, ...ledgerRows].sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
   }, [transactions, creditLedger]);
@@ -1879,7 +2008,7 @@ function CreditCardTab({
           label={lastClosed.overdue ? "Dư nợ cuối kỳ (QUÁ HẠN)" : "Dư nợ cuối kỳ"}
           value={mfmt(lastClosed.amount, hideAmounts)}
           accent={lastClosed.overdue ? T.rust : T.olive}
-          breakdown={dueBreakdown}
+          breakdown={closedBreakdown}
         />
         <KpiCard
           icon={TrendingUp}
@@ -1895,6 +2024,14 @@ function CreditCardTab({
           label="Hạn mức còn lại"
           value={current.limit != null ? mfmt(current.available, hideAmounts) : "Không giới hạn"}
           accent={current.limit != null && current.available < 0 ? T.rust : T.sage}
+          breakdown={
+            current.pendingCredit > 0
+              ? [
+                  { label: "Hoàn tiền chờ trừ nợ", value: `+${mfmt(current.pendingCredit, hideAmounts)}` },
+                  { label: "Trừ khi chốt kỳ", value: formatDateVN(current.closingDate) },
+                ]
+              : null
+          }
         />
         <KpiCard
           icon={Landmark}
@@ -1975,15 +2112,19 @@ function CreditCardTab({
           {/* Chức năng thẻ: Thanh toán (từng giao dịch) / Hoàn tiền — luôn bằng chuyển khoản.
               Giao diện GIỮ NGUYÊN ở cả 2 chế độ (không ẩn/hiện ô nào cho khỏi giật layout): sang
               chế độ Hoàn tiền thì ô "Thanh toán cho giao dịch nào" chỉ bị KHOÁ (disabled). */}
-          <div className="rounded-2xl bg-white p-4">
-            <h3 className="text-sm font-medium mb-3" style={{ color: T.ink }}>Chức năng thẻ</h3>
+          <div ref={fnPanelRef} className="rounded-2xl bg-white p-4">
+            <h3 className="text-sm font-medium mb-3" style={{ color: T.ink }}>
+              Chức năng thẻ
+              {editing && <span className="text-xs font-normal ml-2" style={{ color: T.sage }}>· Đang sửa bản ghi</span>}
+            </h3>
             <div className="flex rounded-lg overflow-hidden text-xs mb-3" style={{ border: `1px solid ${T.border}` }}>
               {[
                 { key: "pay", label: "Thanh toán" },
                 { key: "refund", label: "Hoàn tiền" },
               ].map((opt) => (
                 <button type="button" key={opt.key} onClick={() => setFnTab(opt.key)}
-                  className="flex-1 py-2 font-medium transition-colors"
+                  disabled={!!editing && opt.key !== fnTab}
+                  className="flex-1 py-2 font-medium transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
                   style={fnTab === opt.key ? { background: T.inkSolid, color: "#fff" } : { background: T.card, color: T.muted }}>
                   {opt.label}
                 </button>
@@ -2001,7 +2142,7 @@ function CreditCardTab({
               {isPayMode ? (
                 <div className="flex items-center justify-between gap-2 text-xs rounded-lg px-3 py-2" style={{ background: T.greenSoft, color: T.green }}>
                   <span className="flex items-center gap-1.5"><Landmark size={12} /> Trả bằng chuyển khoản</span>
-                  <span className="ff-mono font-semibold">{mfmt(bankBalance, hideAmounts)}</span>
+                  <span className="ff-mono font-semibold">{mfmt(plan.bankAvailable, hideAmounts)}</span>
                 </div>
               ) : (
                 <div className="flex items-center justify-between gap-2 text-xs rounded-lg px-3 py-2" style={{ background: T.sageSoft, color: T.sage }}>
@@ -2056,7 +2197,7 @@ function CreditCardTab({
               <div>
                 <label className="text-xs mb-1 block" style={{ color: T.muted }}>{isPayMode ? "Ngày thanh toán" : "Ngày hoàn tiền"}</label>
                 {isPayMode ? (
-                  <DateInputVN value={payDate} onChange={(e) => setPayDate(e.target.value)} min={lastClosed.end} max={todayISO()}
+                  <DateInputVN value={payDate} onChange={(e) => setPayDate(e.target.value)} min={editingPayEntry ? undefined : lastClosed.end} max={todayISO()}
                     wrapperClassName="w-full" fieldClassName="w-full rounded-lg border px-3 py-2 text-sm focus:outline-none" style={fieldStyle} />
                 ) : (
                   <DateInputVN value={refundDate} onChange={(e) => setRefundDate(e.target.value)} max={todayISO()}
@@ -2064,7 +2205,7 @@ function CreditCardTab({
                 )}
                 {isPayMode && !payDateValid && (
                   <p className="text-[11px] mt-1" style={{ color: T.rust }}>
-                    Ngày thanh toán phải từ ngày chốt sao kê ({formatDateVN(lastClosed.end)}) đến hôm nay.
+                    {editingPayEntry ? "Ngày thanh toán không được ở tương lai." : `Ngày thanh toán phải từ ngày chốt sao kê (${formatDateVN(lastClosed.end)}) đến hôm nay.`}
                   </p>
                 )}
               </div>
@@ -2072,9 +2213,16 @@ function CreditCardTab({
               {/* Ô số tiền: thanh toán = tổng tự cộng từ các giao dịch đã chọn (chỉ đọc);
                   hoàn tiền = ô nhập số tiền — cùng vị trí, cùng kích thước. */}
               {isPayMode ? (
-                <div className="flex items-center justify-between text-sm rounded-lg px-3 py-2" style={{ background: T.card, border: `1px solid ${T.border}` }}>
-                  <span style={{ color: T.muted }}>Tổng thanh toán{selectedPayable.length > 0 ? ` (${selectedPayable.length} giao dịch)` : ""}</span>
-                  <span className="font-semibold ff-mono" style={{ color: T.ink }}>{mfmt(payTotal, hideAmounts)}</span>
+                <div>
+                  <div className="flex items-center justify-between text-sm rounded-lg px-3 py-2" style={{ background: T.card, border: `1px solid ${T.border}` }}>
+                    <span style={{ color: T.muted }}>Tổng thanh toán{selectedPayable.length > 0 ? ` (${selectedPayable.length} giao dịch)` : ""}</span>
+                    <span className="font-semibold ff-mono" style={{ color: T.ink }}>{mfmt(payTransfer, hideAmounts)}</span>
+                  </div>
+                  {refundUsed > 0 && (
+                    <p className="text-[11px] mt-1" style={{ color: T.green }}>
+                      Đã tự trừ hoàn tiền {mfmt(refundUsed, hideAmounts)} (tổng các giao dịch {mfmt(payTotal, hideAmounts)}).
+                    </p>
+                  )}
                 </div>
               ) : (
                 <div className="relative">
@@ -2098,18 +2246,26 @@ function CreditCardTab({
 
               {isPayMode && insufficientForPay && (
                 <p className="text-[11px]" style={{ color: T.rust }}>
-                  Tài khoản ngân hàng không đủ số dư — hiện chỉ còn {mfmt(bankBalance, hideAmounts)}, cần {mfmt(payTotal, hideAmounts)}.
+                  Tài khoản ngân hàng không đủ số dư — hiện chỉ còn {mfmt(plan.bankAvailable, hideAmounts)}, cần {mfmt(payTransfer, hideAmounts)}.
                 </p>
               )}
 
-              <button
-                type="submit"
-                disabled={isPayMode ? !canPay : !canRefund}
-                className="w-full rounded-lg text-white text-sm font-medium py-2 flex items-center justify-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed"
-                style={{ background: T.inkSolid }}
-              >
-                <Check size={13} /> {isPayMode ? "Thanh toán" : "Ghi nhận hoàn tiền"}
-              </button>
+              <div className="flex gap-2">
+                <button
+                  type="submit"
+                  disabled={isPayMode ? !canPay : !canRefund}
+                  className="flex-1 rounded-lg text-white text-sm font-medium py-2 flex items-center justify-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed"
+                  style={{ background: T.inkSolid }}
+                >
+                  <Check size={13} />{" "}
+                  {editing ? (isPayMode ? "Cập nhật thanh toán" : "Cập nhật hoàn tiền") : isPayMode ? "Thanh toán" : "Ghi nhận hoàn tiền"}
+                </button>
+                {editing && (
+                  <button type="button" onClick={cancelEdit} className="rounded-lg border px-3 text-sm" style={{ borderColor: T.border, color: T.muted }}>
+                    Hủy
+                  </button>
+                )}
+              </div>
             </form>
           </div>
         </div>
@@ -2174,14 +2330,14 @@ function CreditCardTab({
                   </button>
                 ))}
               </div>
-              <div className={`flex items-center text-xs ${mobile ? "w-full gap-1.5" : "shrink-0 gap-1 text-[11.5px]"}`} style={{ color: T.muted }}>
+              <div className={`flex items-center text-xs ${mobile ? "w-full gap-1.5" : "shrink-0 gap-1.5 text-[11.5px]"}`} style={{ color: T.muted }}>
                 <span className="shrink-0">Từ</span>
                 <DateInputVN
                   value={histFrom}
                   min={`${month}-01`}
                   max={histTo || histMaxDate}
                   onChange={(e) => setHistFrom(e.target.value > histMaxDate ? histMaxDate : e.target.value)}
-                  wrapperClassName={mobile ? "flex-1 min-w-0" : "w-[104px]"}
+                  wrapperClassName={mobile ? "flex-1 min-w-0 grid-cols-[minmax(0,1fr)]" : "w-[120px] shrink-0 grid-cols-[minmax(0,1fr)]"}
                   fieldClassName={`w-full rounded-lg border py-1 focus:outline-none ${mobile ? "px-2 text-xs" : "px-1.5 text-[11.5px]"}`}
                   style={fieldStyle}
                 />
@@ -2191,7 +2347,7 @@ function CreditCardTab({
                   min={histFrom || `${month}-01`}
                   max={histMaxDate}
                   onChange={(e) => setHistTo(e.target.value > histMaxDate ? histMaxDate : e.target.value)}
-                  wrapperClassName={mobile ? "flex-1 min-w-0" : "w-[104px]"}
+                  wrapperClassName={mobile ? "flex-1 min-w-0 grid-cols-[minmax(0,1fr)]" : "w-[120px] shrink-0 grid-cols-[minmax(0,1fr)]"}
                   fieldClassName={`w-full rounded-lg border py-1 focus:outline-none ${mobile ? "px-2 text-xs" : "px-1.5 text-[11.5px]"}`}
                   style={fieldStyle}
                 />
@@ -2217,7 +2373,10 @@ function CreditCardTab({
                   const canDelete = r.kind === "payment" || r.kind === "cashback" || r.kind === "adjustment";
                   return (
                     <div key={r.id} className="flex items-center gap-3 px-4 py-3"
-                      style={idx !== filteredHistory.length - 1 ? { borderBottom: `1px solid ${T.border}` } : undefined}>
+                      style={{
+                        ...(idx !== filteredHistory.length - 1 ? { borderBottom: `1px solid ${T.border}` } : {}),
+                        ...(editing && editing.id === r.sourceId && r.editable ? { background: T.card } : {}),
+                      }}>
                       <span className="w-1.5 h-8 rounded-full shrink-0" style={{ background: barColor }} />
                       <div className="min-w-0 flex-1">
                         <p className="text-sm font-medium truncate" title={r.label} style={{ color: T.ink }}>
@@ -2231,9 +2390,14 @@ function CreditCardTab({
                       <p className="text-sm font-semibold shrink-0 ff-mono" style={{ color: amountColor }}>
                         {increase ? "−" : "+"}{mfmt(Math.abs(r.amount), hideAmounts)}
                       </p>
-                      <div className="w-7 h-7 shrink-0 flex items-center justify-center">
+                      <div className="w-[60px] shrink-0 flex items-center justify-end gap-0.5">
+                        {r.editable && (
+                          <button onClick={() => startEditEntry(r.sourceId)} title="Sửa bản ghi này" className="p-1.5 rounded-md" style={{ color: T.muted }}>
+                            <Pencil size={14} />
+                          </button>
+                        )}
                         {canDelete && (
-                          <button onClick={() => setConfirmDeleteLedgerId(r.sourceId)} className="p-1.5 rounded-md" style={{ color: T.muted }}>
+                          <button onClick={() => setConfirmDeleteLedgerId(r.sourceId)} title="Xoá bản ghi này" className="p-1.5 rounded-md" style={{ color: T.muted }}>
                             <Trash2 size={14} />
                           </button>
                         )}
@@ -2253,17 +2417,24 @@ function CreditCardTab({
         message={
           deletingPaidCount > 0
             ? `Xoá bản ghi thanh toán này? ${deletingPaidCount} giao dịch trong bản ghi sẽ trở lại trạng thái chưa thanh toán (Thẻ tín dụng) và số tiền sẽ không còn bị trừ khỏi tài khoản.`
-            : "Xoá bản ghi này khỏi sổ cái thẻ tín dụng? Hành động này không ảnh hưởng tới giao dịch quẹt thẻ gốc."
+            : deletingEntry && deletingEntry.type === "cashback"
+              ? "Xoá bản ghi hoàn tiền này? Hạn mức khả dụng sẽ giảm tương ứng. Nếu khoản hoàn tiền đã được trừ vào một lần thanh toán thì hãy sửa hoặc xoá lần thanh toán đó trước."
+              : "Xoá bản ghi này khỏi sổ cái thẻ tín dụng? Hành động này không ảnh hưởng tới giao dịch quẹt thẻ gốc."
         }
-        onConfirm={async () => { await onDeleteCreditLedgerEntry(confirmDeleteLedgerId); setConfirmDeleteLedgerId(null); }}
+        onConfirm={async () => {
+          const id = confirmDeleteLedgerId;
+          await onDeleteCreditLedgerEntry(id);
+          if (editing && editing.id === id) cancelEdit();
+          setConfirmDeleteLedgerId(null);
+        }}
         onCancel={() => setConfirmDeleteLedgerId(null)}
       />
 
       <ConfirmModal
         open={confirmPayOpen}
-        title="Thanh toán thẻ tín dụng"
-        message={`Thanh toán ${selectedPayable.length} giao dịch, tổng ${mfmt(payTotal, hideAmounts)}, bằng chuyển khoản vào ngày ${formatDateVN(payDate)}? Số tiền sẽ được trừ khỏi tài khoản ngân hàng và các giao dịch này chuyển sang "Thanh toán chuyển khoản" trong Nhật ký giao dịch.`}
-        confirmLabel={paying ? "Đang xử lý..." : "Thanh toán"}
+        title={editingPayEntry ? "Cập nhật thanh toán" : "Thanh toán thẻ tín dụng"}
+        message={`${editingPayEntry ? "Cập nhật thanh toán" : "Thanh toán"} ${selectedPayable.length} giao dịch, tổng ${mfmt(payTotal, hideAmounts)}${refundUsed > 0 ? `, trừ hoàn tiền ${mfmt(refundUsed, hideAmounts)}` : ""}: chuyển khoản ${mfmt(payTransfer, hideAmounts)} vào ngày ${formatDateVN(payDate)}? Số tiền sẽ được trừ khỏi tài khoản ngân hàng và các giao dịch này chuyển sang "Thanh toán chuyển khoản" trong Nhật ký giao dịch.`}
+        confirmLabel={paying ? "Đang xử lý..." : editingPayEntry ? "Cập nhật" : "Thanh toán"}
         confirmColor={T.inkSolid}
         onConfirm={confirmPay}
         onCancel={() => !paying && setConfirmPayOpen(false)}
@@ -5031,37 +5202,37 @@ export default function App() {
   };
 
   // ---------- THANH TOÁN thẻ tín dụng theo TỪNG GIAO DỊCH (panel "Chức năng thẻ") ----------
-  // Người dùng chọn 1 hoặc nhiều khoản quẹt thẻ THUỘC KỲ ĐÃ CHỐT SAO KÊ (ngày < ngày bắt đầu kỳ
-  // hiện tại) chưa thanh toán, rồi trả bằng chuyển khoản. Gồm 2 bước (cơ chế y hệt nút "Thanh toán
-  // toàn bộ dư nợ" cũ, chỉ khác là chọn được từng khoản):
-  //   1) Ghi 1 bản ghi "payment" vào sổ cái (wallet="bank") bằng TỔNG các khoản đã chọn — rút tiền
-  //      THẬT khỏi tài khoản ngân hàng vào đúng ngày thanh toán và giảm dư nợ thẻ. Ghi chú có đính
-  //      kèm id các giao dịch (xem buildCreditPaymentNote) để xoá bản ghi thì hoàn tác được.
+  // Người dùng chọn 1 hoặc nhiều khoản quẹt thẻ THUỘC KỲ ĐÃ CHỐT SAO KÊ chưa thanh toán rồi trả bằng
+  // chuyển khoản. Mọi con số (tổng, tiền hoàn được trừ, số phải chuyển) lấy từ planCreditPayment —
+  // cùng hàm màn hình dùng để hiển thị. Gồm 2 bước:
+  //   1) Ghi 1 bản ghi "payment" vào sổ cái (wallet="bank") bằng SỐ TIỀN THẬT PHẢI CHUYỂN (tổng các
+  //      khoản đã chọn TRỪ tiền hoàn khả dụng) — rút tiền thật khỏi tài khoản ngân hàng vào đúng ngày
+  //      thanh toán. Ghi chú đính kèm id các giao dịch để xoá/sửa bản ghi thì hoàn tác được.
   //   2) Đánh dấu credit_paid=true cho các giao dịch đó — đổi nhãn ở Nhật ký giao dịch sang "Thanh
   //      toán chuyển khoản" và loại chúng khỏi danh sách "cần thanh toán". KHÔNG đổi paymentMethod
   //      gốc nên tiền chỉ bị trừ đúng 1 lần (ở bước 1), không lùi về ngày giao dịch gốc.
   // Trả về true nếu thành công. Yêu cầu cột "credit_paid" (boolean) trên fin_transactions.
   const payCreditTransactions = async ({ txIds, date, note }) => {
     const today = todayISO();
-    const status = getCreditCardStatus(transactions, creditCardSettings, today, creditLedger);
-    if (!status) return false;
-    const idSet = new Set((txIds || []).map(String));
-    const txs = transactions.filter(
-      (t) => idSet.has(String(t.id)) && t.paymentMethod === "credit" && t.type === "expense" && !t.creditPaid && t.date < status.current.start
-    );
-    if (txs.length === 0) return false;
-    const amount = txs.reduce((s, t) => s + t.amount, 0);
-    if (amount > walletBalances.bank) {
+    const plan = planCreditPayment({
+      transactions, ledger: creditLedger, settings: creditCardSettings, today, txIds,
+      excludeEntryId: null, bankBalance: walletBalances.bank,
+    });
+    if (!plan.status || plan.selected.length === 0) return false;
+    if (plan.transfer > plan.bankAvailable) {
       alert("Tài khoản ngân hàng không đủ số dư để thanh toán các giao dịch đã chọn.");
       return false;
     }
     if (!supabase) { setLoadError("Chưa cấu hình Supabase — không thể lưu bản ghi này."); return false; }
-    const payload = { type: "payment", date: date || today, amount, wallet: "bank", note: buildCreditPaymentNote(txs, note) };
+    const payload = {
+      type: "payment", date: date || today, amount: plan.transfer, wallet: "bank",
+      note: buildCreditPaymentNote(plan.selected, note, plan.refundUsed),
+    };
     const { data: ledgerRow, error: ledgerErr } = await supabase.from("fin_credit_card_ledger").insert(payload).select().single();
     if (ledgerErr) { setLoadError(ledgerErr.message); return false; }
     setCreditLedger((prev) => [mapCreditLedgerRow(ledgerRow), ...prev]);
 
-    const ids = txs.map((t) => t.id);
+    const ids = plan.selected.map((t) => t.id);
     const { error: updErr } = await supabase.from("fin_transactions").update({ credit_paid: true }).in("id", ids);
     if (updErr) {
       // Bản ghi "payment" ở trên đã lưu thành công (dư nợ đã giảm) — lỗi ở đây chỉ ảnh hưởng tới
@@ -5070,6 +5241,75 @@ export default function App() {
     } else {
       setTransactions((prev) => prev.map((t) => (ids.includes(t.id) ? { ...t, creditPaid: true } : t)));
     }
+    return true;
+  };
+
+  // SỬA 1 bản ghi thanh toán (đổi ngày / ghi chú / các giao dịch được trả). Số tiền chuyển khoản và
+  // tiền hoàn được trừ được TÍNH LẠI từ đầu như thể bản ghi cũ chưa tồn tại (excludeEntryId), rồi:
+  // cập nhật bản ghi sổ cái, đánh dấu credit_paid=true cho giao dịch mới thêm và credit_paid=false
+  // cho giao dịch bị bỏ ra.
+  const updateCreditPayment = async ({ entryId, txIds, date, note }) => {
+    const entry = creditLedger.find((e) => e.id === entryId);
+    if (!entry || entry.type !== "payment") return false;
+    const today = todayISO();
+    const plan = planCreditPayment({
+      transactions, ledger: creditLedger, settings: creditCardSettings, today, txIds,
+      excludeEntryId: entryId, bankBalance: walletBalances.bank,
+    });
+    if (!plan.status || plan.selected.length === 0) return false;
+    if (plan.transfer > plan.bankAvailable) {
+      alert("Tài khoản ngân hàng không đủ số dư để cập nhật thanh toán này.");
+      return false;
+    }
+    if (!supabase) { setLoadError("Chưa cấu hình Supabase — không thể lưu bản ghi này."); return false; }
+    const patch = {
+      date: date || entry.date, amount: plan.transfer,
+      note: buildCreditPaymentNote(plan.selected, note, plan.refundUsed),
+    };
+    const { data: row, error } = await supabase.from("fin_credit_card_ledger").update(patch).eq("id", entryId).select().single();
+    if (error) { setLoadError(error.message); return false; }
+    setCreditLedger((prev) => prev.map((e) => (e.id === entryId ? mapCreditLedgerRow(row) : e)));
+
+    const newIds = plan.selected.map((t) => t.id);
+    const newSet = new Set(newIds.map(String));
+    const oldSet = new Set(plan.oldIds.map(String));
+    const toPay = newIds.filter((id) => !oldSet.has(String(id)));
+    const toUnpay = transactions.filter((t) => oldSet.has(String(t.id)) && !newSet.has(String(t.id))).map((t) => t.id);
+    let flagErr = null;
+    if (toPay.length > 0) {
+      const { error: e1 } = await supabase.from("fin_transactions").update({ credit_paid: true }).in("id", toPay);
+      if (e1) flagErr = e1;
+    }
+    if (toUnpay.length > 0) {
+      const { error: e2 } = await supabase.from("fin_transactions").update({ credit_paid: false }).in("id", toUnpay);
+      if (e2) flagErr = e2;
+    }
+    if (flagErr) {
+      setLoadError(`Đã cập nhật bản ghi thanh toán, nhưng chưa đổi được trạng thái hiển thị ở Nhật ký giao dịch: ${flagErr.message}`);
+    } else {
+      setTransactions((prev) => prev.map((t) => {
+        if (newSet.has(String(t.id))) return { ...t, creditPaid: true };
+        if (toUnpay.includes(t.id)) return { ...t, creditPaid: false };
+        return t;
+      }));
+    }
+    return true;
+  };
+
+  // SỬA 1 bản ghi hoàn tiền (đổi ngày / số tiền / ghi chú). Ngày hoàn tiền quyết định nó thuộc kỳ
+  // sao kê nào nên cũng quyết định lúc nào nó được trừ vào dư nợ cuối kỳ (xem getCreditCardStatus).
+  const updateCreditLedgerEntry = async (id, { date, amount, note }) => {
+    const entry = creditLedger.find((e) => e.id === id);
+    if (!entry || entry.type !== "cashback" || !amount || !date) return false;
+    if (!supabase) { setLoadError("Chưa cấu hình Supabase — không thể lưu bản ghi này."); return false; }
+    const { data: row, error } = await supabase
+      .from("fin_credit_card_ledger")
+      .update({ date, amount, note: note || null })
+      .eq("id", id)
+      .select()
+      .single();
+    if (error) { setLoadError(error.message); return false; }
+    setCreditLedger((prev) => prev.map((e) => (e.id === id ? mapCreditLedgerRow(row) : e)));
     return true;
   };
 
@@ -5282,6 +5522,8 @@ export default function App() {
           onAddCreditLedgerEntry={addCreditLedgerEntry}
           onDeleteCreditLedgerEntry={deleteCreditLedgerEntry}
           onPayCreditTransactions={payCreditTransactions}
+          onUpdateCreditPayment={updateCreditPayment}
+          onUpdateCreditLedgerEntry={updateCreditLedgerEntry}
           walletBalances={walletBalances}
           hideAmounts={hideAmounts}
           month={month}
