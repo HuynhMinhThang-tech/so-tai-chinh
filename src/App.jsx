@@ -2024,14 +2024,11 @@ function CreditCardTab({
           label="Hạn mức còn lại"
           value={current.limit != null ? mfmt(current.available, hideAmounts) : "Không giới hạn"}
           accent={current.limit != null && current.available < 0 ? T.rust : T.sage}
-          breakdown={
-            current.pendingCredit > 0
-              ? [
-                  { label: "Hoàn tiền chờ trừ nợ", value: `+${mfmt(current.pendingCredit, hideAmounts)}` },
-                  { label: "Trừ khi chốt kỳ", value: formatDateVN(current.closingDate) },
-                ]
-              : null
-          }
+          // Luôn hiện 2 dòng giải thích (chưa có hoàn tiền thì hiện 0 đ) để thấy rõ chỗ hoàn tiền sẽ đi vào.
+          breakdown={[
+            { label: "Hoàn tiền chờ trừ nợ", value: current.pendingCredit > 0 ? `+${mfmt(current.pendingCredit, hideAmounts)}` : mfmt(0, hideAmounts) },
+            { label: "Trừ khi chốt kỳ", value: formatDateVN(current.closingDate) },
+          ]}
         />
         <KpiCard
           icon={Landmark}
