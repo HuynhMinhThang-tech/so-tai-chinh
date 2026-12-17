@@ -3080,7 +3080,28 @@ function BudgetTab({ budgets, month, categories, transactions, hideAmounts, view
   const [editingCat, setEditingCat] = useState(null);
   const [addingNewCat, setAddingNewCat] = useState(false);
   const [newCatName, setNewCatName] = useState("");
-  const budgetedCats = Object.keys(mb.categories);
+  // Thứ tự hiển thị các thẻ ngân sách: ưu tiên những danh mục CẦN CHÚ Ý lên trên, không còn theo
+  // thứ tự nhập liệu nữa (giống cách sắp xếp ở biểu đồ "Ngân sách so với thực chi" tại tab Tổng
+  // quan — xem rankOf trong OverviewTab):
+  //   rank 0 = VƯỢT ngân sách (đã chi > hạn mức)                        -> lên ĐẦU
+  //   rank 1 = còn ngân sách (đã chi < hạn mức)                         -> ở GIỮA
+  //   rank 2 = hết ngân sách (đã chi >= hạn mức, không còn dư, không vượt) -> xuống CUỐI
+  // Trong cùng 1 nhóm, giữ nguyên thứ tự tương đối ban đầu (theo thứ tự khoá object). Nhờ vậy khi
+  // một khoản chi mới làm 1 danh mục "hết" chuyển thành "vượt", nó sẽ tự nhảy lên đầu danh sách.
+  const budgetedCats = useMemo(() => {
+    const names = Object.keys(mb.categories);
+    const rankOf = (name) => {
+      const budget = mb.categories[name];
+      const spent = spentByCategory[name] || 0;
+      if (spent > budget) return 0;
+      if (budget > 0 && spent >= budget) return 2;
+      return 1;
+    };
+    return names
+      .map((name, i) => ({ name, i, rank: rankOf(name) }))
+      .sort((a, b) => a.rank - b.rank || a.i - b.i)
+      .map((x) => x.name);
+  }, [mb, spentByCategory]);
   const availableCats = categories.expense.map((c) => c.name).filter((n) => !budgetedCats.includes(n) || n === editingCat);
 
   // Số tiền TỐI ĐA được phép gõ vào ô "Hạn mức" cho danh mục đang chọn: chính là số "Chưa
