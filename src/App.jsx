@@ -2033,7 +2033,7 @@ function CreditCardTab({
         <KpiCard
           icon={Landmark}
           label="Khả năng thanh toán"
-          value={payRatio == null ? "—" : `${Math.round(payRatio * 100).toLocaleString("vi-VN")}%`}
+          value={payRatio == null ? "—" : payRatio.toFixed(2)}
           accent={payRatio == null ? T.sage : ratioOk ? T.green : T.rust}
           breakdown={[
             { label: "Tiền trong tài khoản", value: mfmt(bankBalance, hideAmounts) },
