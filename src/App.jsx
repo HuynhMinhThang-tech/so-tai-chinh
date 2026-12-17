@@ -351,13 +351,17 @@ function getCreditCardStatus(transactions, settings, today, ledger) {
 //   tài khoản) tính tới lúc đó — vì lúc này mọi khoản dư của các tháng trước đều đã "được
 //   thả tự do" trở lại, không còn khoản nào bị khoá cứng vào danh mục cũ nữa.
 //
-//   THẺ TÍN DỤNG: giao dịch paymentMethod==="credit" KHÔNG được tính vào "ĐÃ CHI THỰC TẾ" ở
-//   đây — vì đó là tiền VAY (nợ), chưa phải tiền thật rời khỏi ví/tài khoản, nên quẹt thẻ
-//   không được phép tự động trừ vào pool "Chưa phân bổ" (nếu không, dùng thẻ cho chi tiêu
-//   sinh hoạt sẽ làm "Chưa phân bổ"/"Tổng chi tiêu" sai lệch so với tiền thật đang có). Thẻ
-//   tín dụng có cơ chế riêng hoàn toàn tách biệt ở tab "Thẻ tín dụng" (dư nợ, hạn mức, khả
-//   năng thanh toán) — đây chính là "cơ chế cũ" được giữ nguyên y như khi CHƯA có thẻ tín
-//   dụng, đúng theo yêu cầu không sửa cơ chế cũ mà chỉ bổ sung thêm hướng cho thẻ tín dụng.
+//   THẺ TÍN DỤNG: giao dịch paymentMethod==="credit" CHƯA THANH TOÁN (creditPaid=false) KHÔNG
+//   được tính vào "ĐÃ CHI THỰC TẾ" ở đây — vì đó là tiền VAY (nợ), chưa phải tiền thật rời khỏi
+//   ví/tài khoản, nên quẹt thẻ không được phép tự động trừ vào pool "Chưa phân bổ" (nếu không,
+//   dùng thẻ cho chi tiêu sinh hoạt sẽ làm "Chưa phân bổ"/"Tổng chi tiêu" sai lệch so với tiền
+//   thật đang có). Thẻ tín dụng có cơ chế riêng hoàn toàn tách biệt ở tab "Thẻ tín dụng" (dư nợ,
+//   hạn mức, khả năng thanh toán), KHÔNG phụ thuộc vào logic này.
+//   Một khi khoản quẹt thẻ đó ĐÃ ĐƯỢC THANH TOÁN (creditPaid=true — xem payCreditTransactions):
+//   tiền thật ĐÃ rời tài khoản ngân hàng để trả nợ, nên từ lúc này giao dịch được coi là MỘT
+//   KHOẢN CHI THẬT giống hệt "Chuyển khoản" — tính vào "ĐÃ CHI THỰC TẾ"/ngân sách của đúng danh
+//   mục gốc (ví dụ "Di chuyển · Xăng xe"), đúng theo NGÀY QUẸT THẺ gốc (không phải ngày thanh
+//   toán) — khớp với nhãn hiển thị ở Nhật ký giao dịch cũng đổi thành "Chuyển khoản".
 // ============================================================
 function computeCumulativeUnallocated(transactions, budgets, month) {
   const monthStart = `${month}-01`;
@@ -370,9 +374,10 @@ function computeCumulativeUnallocated(transactions, budgets, month) {
   );
   // Tổng ĐÃ CHI THỰC TẾ của các tháng TRƯỚC tháng đang xem (các tháng đã "đóng sổ") — dùng
   // số thực chi, KHÔNG dùng số đã lập ngân sách, để phần lập dư không tiêu hết tự trả về pool.
-  // Loại trừ chi tiêu bằng thẻ tín dụng (xem khối comment ở trên).
+  // Thẻ tín dụng CHƯA thanh toán vẫn bị loại trừ; ĐÃ thanh toán thì tính như chi tiêu thật
+  // (xem khối comment ở trên).
   const spentBeforeThisMonth = transactions.reduce(
-    (s, t) => (t.type === "expense" && t.paymentMethod !== "credit" && t.date < monthStart ? s + t.amount : s),
+    (s, t) => (t.type === "expense" && (t.paymentMethod !== "credit" || t.creditPaid) && t.date < monthStart ? s + t.amount : s),
     0
   );
   // Ngân sách đã lập CHO ĐÚNG tháng đang xem (tháng này vẫn đang "mở" nên vẫn coi là giữ chỗ)
@@ -942,11 +947,11 @@ function WeekdaySpendingCard({ transactions, categories, month, hideAmounts, vie
   };
 
   // Danh sách các tháng có phát sinh chi tiêu, để đổ vào bộ lọc "THÁNG" (luôn có tháng hiện tại).
-  // Loại trừ thẻ tín dụng — thẻ này là tiền vay, không phải chi tiêu tiền thật (xem comment ở
-  // computeCumulativeUnallocated); thẻ tín dụng có lịch sử riêng ở tab "Thẻ tín dụng".
+  // Loại trừ thẻ tín dụng CHƯA thanh toán — tiền vay, không phải chi tiêu tiền thật; ĐÃ thanh
+  // toán thì tính như chi tiêu thật (xem comment ở computeCumulativeUnallocated).
   const availableMonths = useMemo(() => {
     const set = new Set(
-      transactions.filter((t) => t.type === "expense" && t.paymentMethod !== "credit").map((t) => t.date.slice(0, 7))
+      transactions.filter((t) => t.type === "expense" && (t.paymentMethod !== "credit" || t.creditPaid)).map((t) => t.date.slice(0, 7))
     );
     set.add(month);
     return Array.from(set).sort().reverse();
@@ -972,10 +977,10 @@ function WeekdaySpendingCard({ transactions, categories, month, hideAmounts, vie
   const handleSubcategoryChange = (v) => { setFilterSubcategory(v); resetDrill(); };
 
   // Tập giao dịch CHI TIÊU khớp với 3 bộ lọc phía trên (chưa tính phần khoan sâu theo thứ).
-  // Loại trừ thẻ tín dụng (xem comment ở availableMonths bên trên).
+  // Loại trừ thẻ tín dụng CHƯA thanh toán (xem comment ở availableMonths bên trên).
   const baseFiltered = useMemo(() => transactions.filter((t) =>
     t.type === "expense" &&
-    t.paymentMethod !== "credit" &&
+    (t.paymentMethod !== "credit" || t.creditPaid) &&
     t.date.startsWith(filterMonth) &&
     (!filterCategory || t.category === filterCategory) &&
     (!filterSubcategory || t.subcategory === filterSubcategory)
@@ -1149,13 +1154,14 @@ function OverviewTab({ transactions, month, budgets, categories, hideAmounts, vi
     // độ rộng 1 cột-ngày khi xem trên "app": đủ để 7 ngày gần nhất vừa khít vùng nhìn thấy
     dayColWidth: 46,
   };
-  // Loại trừ giao dịch thẻ tín dụng (paymentMethod==="credit") khỏi txMonth — đây là tập giao
-  // dịch nguồn cho TOÀN BỘ số liệu/biểu đồ của tab Tổng quan (Tổng chi tiêu, xếp hạng danh mục,
-  // Ngân sách so với thực chi, Thu/chi theo ngày...). Thẻ tín dụng là tiền vay, không phải tiền
-  // thật, nên không được tự động cộng vào các số liệu "cơ chế cũ" này (xem comment ở
-  // computeCumulativeUnallocated) — thẻ tín dụng có tab/số liệu riêng.
+  // Loại trừ giao dịch thẻ tín dụng CHƯA thanh toán khỏi txMonth — đây là tập giao dịch nguồn cho
+  // TOÀN BỘ số liệu/biểu đồ của tab Tổng quan (Tổng chi tiêu, xếp hạng danh mục, Ngân sách so với
+  // thực chi, Thu/chi theo ngày...). Quẹt thẻ CHƯA trả là tiền vay, không phải tiền thật, nên
+  // không được tự động cộng vào các số liệu "cơ chế cũ" này (xem comment ở
+  // computeCumulativeUnallocated). Quẹt thẻ ĐÃ trả (creditPaid=true) thì coi như chi tiêu thật
+  // bình thường — tính vào đúng danh mục gốc giống "Chuyển khoản".
   const txMonth = useMemo(
-    () => transactions.filter((t) => t.date.startsWith(month) && t.paymentMethod !== "credit"),
+    () => transactions.filter((t) => t.date.startsWith(month) && (t.paymentMethod !== "credit" || t.creditPaid)),
     [transactions, month]
   );
   const totalIncome = txMonth.filter((t) => t.type === "income").reduce((s, t) => s + t.amount, 0);
@@ -1175,16 +1181,16 @@ function OverviewTab({ transactions, month, budgets, categories, hideAmounts, vi
     [transactions, month]
   );
 
-  // ---- Gộp THẺ TÍN DỤNG vào 2 KPI "Tổng chi tiêu" và "Số dư tháng này" (chỉ đổi phần HIỂN THỊ
-  // của 2 thẻ này; biểu đồ danh mục, Thu/chi theo ngày, ngân sách, "Chưa phân bổ" vẫn loại thẻ
-  // tín dụng như cũ nên txMonth/totalExpense bên trên được giữ nguyên) ----
-  // 1) Tổng chi tiêu = chi tiền mặt/chuyển khoản + các khoản QUẸT THẺ trong CÙNG THÁNG LỊCH
-  //    (tính theo ngày quẹt). KHÔNG dùng "Phát sinh kỳ này" (spendThisCycle): con số đó tính theo
-  //    kỳ sao kê, luôn lấy mốc "hôm nay" và reset về 0 sau ngày chốt — dùng nó sẽ làm KPI tụt
-  //    xuống đúng ngày chốt dù khoản nợ vẫn còn đó.
+  // ---- Gộp THẺ TÍN DỤNG CHƯA THANH TOÁN vào 2 KPI "Tổng chi tiêu" và "Số dư tháng này" (phần
+  // ĐÃ thanh toán đã nằm sẵn trong txMonth/totalExpense ở trên rồi — xem comment txMonth phía
+  // trên — nên ở đây CHỈ cộng thêm phần CHƯA trả, tránh đếm trùng) ----
+  // 1) Tổng chi tiêu = chi tiền mặt/chuyển khoản (đã gồm cả thẻ ĐÃ trả) + các khoản QUẸT THẺ
+  //    CHƯA trả trong CÙNG THÁNG LỊCH (tính theo ngày quẹt). KHÔNG dùng "Phát sinh kỳ này"
+  //    (spendThisCycle): con số đó tính theo kỳ sao kê, luôn lấy mốc "hôm nay" và reset về 0 sau
+  //    ngày chốt — dùng nó sẽ làm KPI tụt xuống đúng ngày chốt dù khoản nợ vẫn còn đó.
   const creditExpenseMonth = useMemo(
     () => transactions
-      .filter((t) => t.date.startsWith(month) && t.paymentMethod === "credit" && t.type === "expense")
+      .filter((t) => t.date.startsWith(month) && t.paymentMethod === "credit" && t.type === "expense" && !t.creditPaid)
       .reduce((s, t) => s + t.amount, 0),
     [transactions, month]
   );
@@ -2462,9 +2468,10 @@ function NodeBox({ children, className = "", style }) {
 }
 
 function CashFlowTab({ transactions, month, budgets, viewMode = "web", hideAmounts, cumulativeUnallocated, carryOverBalance = 0 }) {
-  // Loại trừ giao dịch thẻ tín dụng khỏi "dòng tiền" — xem comment ở computeCumulativeUnallocated.
+  // Loại trừ giao dịch thẻ tín dụng CHƯA thanh toán khỏi "dòng tiền" — xem comment ở
+  // computeCumulativeUnallocated.
   const txMonth = useMemo(
-    () => transactions.filter((t) => t.date.startsWith(month) && t.paymentMethod !== "credit"),
+    () => transactions.filter((t) => t.date.startsWith(month) && (t.paymentMethod !== "credit" || t.creditPaid)),
     [transactions, month]
   );
   const totalIncome = txMonth.filter((t) => t.type === "income").reduce((s, t) => s + t.amount, 0);
@@ -3026,9 +3033,11 @@ function BudgetTab({ budgets, month, categories, transactions, hideAmounts, view
   // tháng riêng cho tab này nữa, tránh gây rối vì có tới 2 nơi lọc tháng cùng lúc.
   const budgetMonth = month;
 
-  // Loại trừ giao dịch thẻ tín dụng khỏi ngân sách — xem comment ở computeCumulativeUnallocated.
+  // Loại trừ giao dịch thẻ tín dụng CHƯA thanh toán khỏi ngân sách — ĐÃ thanh toán thì tính vào
+  // "Đã chi" của đúng danh mục gốc như một khoản "Chuyển khoản" bình thường (xem comment ở
+  // computeCumulativeUnallocated).
   const txMonth = useMemo(
-    () => transactions.filter((t) => t.date.startsWith(budgetMonth) && t.paymentMethod !== "credit"),
+    () => transactions.filter((t) => t.date.startsWith(budgetMonth) && (t.paymentMethod !== "credit" || t.creditPaid)),
     [transactions, budgetMonth]
   );
   const totalIncome = useMemo(() => txMonth.filter((t) => t.type === "income").reduce((s, t) => s + t.amount, 0), [txMonth]);
@@ -3555,7 +3564,7 @@ function EntryTab({
       t.category,
       t.subcategory || "",
       t.amount,
-      t.paymentMethod === "cash" ? "Tiền mặt" : t.paymentMethod === "credit" ? (t.creditPaid ? "Thanh toán chuyển khoản" : "Thẻ tín dụng") : "Chuyển khoản",
+      t.paymentMethod === "cash" ? "Tiền mặt" : t.paymentMethod === "credit" ? (t.creditPaid ? "Chuyển khoản" : "Thẻ tín dụng") : "Chuyển khoản",
     ]);
     downloadCsv(`nhat-ky-thu-chi_${month}.csv`, header, rows);
   };
@@ -3993,17 +4002,19 @@ function EntryTab({
 
 // ---------- Ví tiền: badge hình thức thanh toán + panel chuyển đổi tiền mặt <-> ngân hàng ----------
 // "creditPaid": CHỈ có ý nghĩa khi method==="credit" — true khi khoản quẹt thẻ này đã được gộp
-// thanh toán ở panel "Chức năng thẻ" của tab Thẻ tín dụng (xem payCreditTransactions). Badge
-// đổi sang "Thanh toán chuyển khoản" để phản ánh đúng trạng thái MỚI trong Nhật ký giao dịch,
-// nhưng KHÔNG đổi giá trị paymentMethod gốc — "Lịch sử thẻ tín dụng" vẫn giữ nguyên như cũ.
+// thanh toán ở panel "Chức năng thẻ" của tab Thẻ tín dụng (xem payCreditTransactions). Một khi đã
+// thanh toán, badge hiện ĐÚNG NHƯ một giao dịch "Chuyển khoản" bình thường (chỉ còn 3 hình thức:
+// Tiền mặt / Thẻ tín dụng / Chuyển khoản — không có nhãn riêng thứ 4) — khớp với việc khoản này
+// giờ cũng được tính vào ngân sách danh mục như "Chuyển khoản" thật (xem comment ở
+// computeCumulativeUnallocated). KHÔNG đổi giá trị paymentMethod gốc trong DB — "Lịch sử thẻ tín
+// dụng" ở tab Thẻ tín dụng vẫn nhận ra và liệt kê đúng như cũ.
 function PaymentMethodBadge({ method, creditPaid }) {
   const cfg = {
     cash: { Icon: Banknote, label: "Tiền mặt", bg: T.oliveSoft, fg: T.olive },
     credit: { Icon: CreditCard, label: "Thẻ tín dụng", bg: T.sageSoft, fg: T.sage },
-    credit_paid: { Icon: Landmark, label: "Thanh toán chuyển khoản", bg: T.greenSoft, fg: T.green },
     bank: { Icon: Landmark, label: "Chuyển khoản", bg: T.greenSoft, fg: T.green },
   };
-  const key = method === "credit" && creditPaid ? "credit_paid" : method;
+  const key = method === "credit" && creditPaid ? "bank" : method;
   const { Icon, label, bg, fg } = cfg[key] || cfg.bank;
   return (
     <span
