@@ -1209,10 +1209,23 @@ function OverviewTab({ transactions, month, budgets, categories, hideAmounts, vi
       .reduce((s, e) => s + e.amount, 0),
     [creditLedger, balanceCutoff]
   );
-  const creditDebtAtCutoff = useMemo(
-    () => computeCreditDebt(transactions, creditLedger, balanceCutoff, null),
-    [transactions, creditLedger, balanceCutoff]
+  // Tách dư nợ tính tới cuối tháng đang xem (balanceCutoff) thành 2 phần KHÔNG GỘP LẪN VÀO NHAU:
+  //  - closedDebtAtCutoff = "Dư nợ đã chốt (cần trả)": phần thuộc kỳ sao kê ĐÃ CHỐT trước đó, đã
+  //    có hạn thanh toán cụ thể — y hệt "Dư nợ cuối kỳ" ở tab Thẻ tín dụng (lastClosed.amount).
+  //  - openDebtAtCutoff = "Phát sinh chưa chốt": phần quẹt thẻ thuộc kỳ ĐANG MỞ tại thời điểm
+  //    balanceCutoff, chưa có hạn trả — y hệt "Phát sinh kỳ này (chưa chốt)" ở card bên dưới.
+  //  Gọi lại ĐÚNG getCreditCardStatus (dùng chung với tab Thẻ tín dụng) nhưng lấy mốc balanceCutoff
+  //  thay vì "hôm nay", để khớp đúng tháng đang xem thay vì luôn lấy kỳ hiện tại.
+  //  totalDebt = closedDebtAtCutoff + openDebtAtCutoff (vẫn đúng 1 số dùng cho netBalance), nhưng
+  //  phần HIỂN THỊ ở breakdown bên dưới tách riêng 2 dòng này, không còn gộp chung "Dư nợ thẻ tín
+  //  dụng" nữa — để không bị hiểu nhầm là cộng dồn cả phần trước và sau ngày chốt vào làm một.
+  const creditStatusAtCutoff = useMemo(
+    () => getCreditCardStatus(transactions, creditCardSettings, balanceCutoff, creditLedger),
+    [transactions, creditCardSettings, creditLedger, balanceCutoff]
   );
+  const creditDebtAtCutoff = creditStatusAtCutoff.current.totalDebt;
+  const closedDebtAtCutoff = creditStatusAtCutoff.lastClosed.amount;
+  const openDebtAtCutoff = creditDebtAtCutoff - closedDebtAtCutoff;
   const realCash = cumulativeBalance - creditPaymentsToDate;
   const netBalance = realCash - creditDebtAtCutoff;
 
@@ -1420,7 +1433,12 @@ function OverviewTab({ transactions, month, budgets, categories, hideAmounts, vi
             creditDebtAtCutoff !== 0
               ? [
                   { label: "Tiền mặt + tài khoản", value: mfmt(realCash, hideAmounts) },
-                  { label: "Dư nợ thẻ tín dụng", value: mfmt(-creditDebtAtCutoff, hideAmounts) },
+                  // Tách riêng 2 dòng, KHÔNG gộp chung làm một "Dư nợ thẻ tín dụng" nữa — phần đã
+                  // chốt (có hạn trả cụ thể) và phần chưa chốt (mới phát sinh, chưa tới hạn) là 2
+                  // khoản nợ khác bản chất, nên hiển thị tách bạch (xem comment closedDebtAtCutoff
+                  // / openDebtAtCutoff ở trên).
+                  ...(closedDebtAtCutoff !== 0 ? [{ label: "Dư nợ đã chốt (cần trả)", value: mfmt(-closedDebtAtCutoff, hideAmounts) }] : []),
+                  ...(openDebtAtCutoff !== 0 ? [{ label: "Phát sinh chưa chốt", value: mfmt(-openDebtAtCutoff, hideAmounts) }] : []),
                 ]
               : null
           }
