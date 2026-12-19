@@ -715,9 +715,12 @@ function KpiCard({ icon: Icon, label, value, accent, breakdown, valueClass = "te
                 <p className="ff-mono" style={{ color: T.ink }}>{b.value}</p>
               </div>
             ) : (
+              // "b.color": màu CHỮ của GIÁ TRỊ (không đổi màu nhãn) — dùng khi 1 dòng breakdown cần
+              // nhấn mạnh rõ hơn ink mặc định, VD dư nợ thẻ tín dụng đã quá hạn hiển thị màu rust,
+              // khớp với màu accent của chính thẻ KPI "Dư nợ cuối kỳ" ở tab Thẻ tín dụng.
               <div key={i} className="flex items-center justify-between text-[11px]">
                 <span style={{ color: T.muted }}>{b.label}</span>
-                <span className="ff-mono" style={{ color: T.ink }}>{b.value}</span>
+                <span className="ff-mono" style={{ color: b.color || T.ink }}>{b.value}</span>
               </div>
             )
           )}
@@ -1419,7 +1422,7 @@ function OverviewTab({ transactions, month, budgets, categories, hideAmounts, vi
             creditExpenseMonth > 0
               ? [
                   { label: "Tiền mặt + chuyển khoản", value: mfmt(totalExpense, hideAmounts) },
-                  { label: "Thẻ tín dụng", value: mfmt(creditExpenseMonth, hideAmounts) },
+                  { label: "Thẻ tín dụng (chưa trả)", value: mfmt(creditExpenseMonth, hideAmounts) },
                 ]
               : null
           }
@@ -1436,9 +1439,17 @@ function OverviewTab({ transactions, month, budgets, categories, hideAmounts, vi
                   // Tách riêng 2 dòng, KHÔNG gộp chung làm một "Dư nợ thẻ tín dụng" nữa — phần đã
                   // chốt (có hạn trả cụ thể) và phần chưa chốt (mới phát sinh, chưa tới hạn) là 2
                   // khoản nợ khác bản chất, nên hiển thị tách bạch (xem comment closedDebtAtCutoff
-                  // / openDebtAtCutoff ở trên).
-                  ...(closedDebtAtCutoff !== 0 ? [{ label: "Dư nợ đã chốt (cần trả)", value: mfmt(-closedDebtAtCutoff, hideAmounts) }] : []),
-                  ...(openDebtAtCutoff !== 0 ? [{ label: "Phát sinh chưa chốt", value: mfmt(-openDebtAtCutoff, hideAmounts) }] : []),
+                  // / openDebtAtCutoff ở trên). Dùng ĐÚNG tên "Dư nợ cuối kỳ" — khớp tên thẻ KPI
+                  // chính ở tab Thẻ tín dụng (không bịa thêm tên khác cho cùng 1 con số), và tô màu
+                  // rust khi quá hạn giống hệt accent của thẻ đó.
+                  ...(closedDebtAtCutoff !== 0
+                    ? [{
+                        label: creditStatusAtCutoff.lastClosed.overdue ? "Dư nợ cuối kỳ (quá hạn)" : "Dư nợ cuối kỳ (cần trả)",
+                        value: mfmt(-closedDebtAtCutoff, hideAmounts),
+                        color: creditStatusAtCutoff.lastClosed.overdue ? T.rust : undefined,
+                      }]
+                    : []),
+                  ...(openDebtAtCutoff !== 0 ? [{ label: "Phát sinh kỳ này (chưa chốt)", value: mfmt(-openDebtAtCutoff, hideAmounts) }] : []),
                 ]
               : null
           }
