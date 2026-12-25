@@ -3749,6 +3749,7 @@ function EntryTab({
   const [newCategoryName, setNewCategoryName] = useState("");
   const [addingNewSub, setAddingNewSub] = useState(false);
   const [newSubName, setNewSubName] = useState("");
+  const [confirmDeleteTxId, setConfirmDeleteTxId] = useState(null);
   const [logDateFrom, setLogDateFrom] = useState("");
   const [logDateTo, setLogDateTo] = useState("");
   const [logTypeFilter, setLogTypeFilter] = useState("all"); // "all" | "income" | "expense"
@@ -3880,7 +3881,10 @@ function EntryTab({
     setAddingNewSub(false); setNewSubName("");
     scrollToEntryForm();
   };
-  const removeTx = (id) => onDeleteTransaction(id);
+  // Bấm icon thùng rác KHÔNG xoá ngay — chỉ mở panel xác nhận (xem ConfirmModal ở cuối component),
+  // tránh xoá nhầm giao dịch ngay lập tức không có đường hoàn tác (lỗi từng xảy ra trước đây).
+  const removeTx = (id) => setConfirmDeleteTxId(id);
+  const deletingTx = confirmDeleteTxId ? transactions.find((t) => t.id === confirmDeleteTxId) : null;
 
   const confirmNewCategory = async () => {
     const name = newCategoryName.trim();
@@ -4276,6 +4280,23 @@ function EntryTab({
         }
         onConfirm={performConfirmedDelete}
         onCancel={() => setConfirmDeleteItem(null)}
+      />
+
+      <ConfirmModal
+        open={!!confirmDeleteTxId}
+        title="Xoá khoản ghi"
+        message={
+          deletingTx
+            ? `Xoá "${deletingTx.category}${deletingTx.subcategory ? ` · ${deletingTx.subcategory}` : ""}" ngày ${formatDateVN(deletingTx.date)} (${deletingTx.type === "income" ? "+" : "-"}${mfmt(deletingTx.amount, hideAmounts)})? Không thể hoàn tác.`
+            : "Xoá khoản ghi này? Không thể hoàn tác."
+        }
+        onConfirm={async () => {
+          const id = confirmDeleteTxId;
+          setConfirmDeleteTxId(null);
+          if (editingId === id) { setEditingId(null); setForm(emptyForm); }
+          await onDeleteTransaction(id);
+        }}
+        onCancel={() => setConfirmDeleteTxId(null)}
       />
     </div>
   );
