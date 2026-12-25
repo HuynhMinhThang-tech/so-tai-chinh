@@ -650,22 +650,24 @@ function parseCreditPaymentNote(note) {
     userNote: i >= 0 ? text.slice(i + 3) : "",
   };
 }
-// "items": [{ tx, payAmount }] — payAmount = số tiền đợt thanh toán NÀY góp vào tx.id (có thể < tx.amount
-// nếu trả một phần, hoặc < phần còn nợ nếu tx đã được trả một phần từ trước).
+// "items": mảng các "selected" trả về từ planCreditPayment — mỗi item là transaction gốc (đã spread)
+// kèm thêm field "payAmount" (số tiền đợt thanh toán NÀY góp vào item.id, có thể < item.amount nếu
+// trả một phần, hoặc < phần còn nợ nếu item đã được trả một phần từ trước).
 function buildCreditPaymentNote(items, extraNote, refundUsed) {
-  // "isPartial": sau đợt trả này, tx vẫn còn nợ lại (baselinePaid + payAmount < tx.amount) — baselinePaid
-  // là phần ĐÃ trả từ các đợt TRƯỚC (tx.creditPaidAmount vốn đã loại trừ sẵn đợt đang sửa — xem
-  // planCreditPayment), nên so sánh thẳng (tx.creditPaidAmount||0) + payAmount với tx.amount là đúng.
-  const names = items.slice(0, 3).map(({ tx, payAmount }) => {
-    const base = tx.subcategory ? `${tx.category} · ${tx.subcategory}` : tx.category;
-    const isPartial = (tx.creditPaidAmount || 0) + payAmount < tx.amount;
-    return isPartial ? `${base} (một phần ${fmt(payAmount)})` : base;
+  // "isPartial": sau đợt trả này, giao dịch vẫn còn nợ lại (baselinePaid + payAmount < amount) —
+  // baselinePaid là phần ĐÃ trả từ các đợt TRƯỚC (item.creditPaidAmount vốn đã loại trừ sẵn đợt
+  // đang sửa — xem planCreditPayment), nên so sánh thẳng (item.creditPaidAmount||0) + payAmount với
+  // item.amount là đúng.
+  const names = items.slice(0, 3).map((item) => {
+    const base = item.subcategory ? `${item.category} · ${item.subcategory}` : item.category;
+    const isPartial = (item.creditPaidAmount || 0) + item.payAmount < item.amount;
+    return isPartial ? `${base} (một phần ${fmt(item.payAmount)})` : base;
   });
   const more = items.length > 3 ? `, +${items.length - 3} giao dịch khác` : "";
   const head = items.length === 1 ? "Thanh toán" : `Thanh toán ${items.length} giao dịch`;
   const refund = refundUsed > 0 ? ` (trừ hoàn tiền ${fmt(refundUsed)})` : "";
   const extra = extraNote ? ` — ${extraNote}` : "";
-  const idsPart = items.map(({ tx, payAmount }) => `${tx.id}:${payAmount}`).join(",");
+  const idsPart = items.map((item) => `${item.id}:${item.payAmount}`).join(",");
   return `${head}: ${names.join(", ")}${more}${refund}${extra} ⟦${idsPart}⟧`;
 }
 // KẾ HOẠCH thanh toán thẻ cho tập giao dịch đã chọn — dùng chung cho màn hình (hiển thị) và các hàm
@@ -2105,16 +2107,23 @@ function CreditCardTab({
   const confirmPay = async () => {
     if (!canPay) return;
     setPaying(true);
-    const payload = {
-      txAmounts: Object.fromEntries(selectedPayable.map((t) => [String(t.id), t.payAmount])),
-      date: payDate, note: payNote.trim(),
-    };
-    const ok = editingPayEntry
-      ? await onUpdateCreditPayment({ entryId: editingPayEntry.id, ...payload })
-      : await onPayCreditTransactions(payload);
-    setPaying(false);
-    setConfirmPayOpen(false);
-    if (ok) { setEditing(null); resetPayForm(); }
+    try {
+      const payload = {
+        txAmounts: Object.fromEntries(selectedPayable.map((t) => [String(t.id), t.payAmount])),
+        date: payDate, note: payNote.trim(),
+      };
+      const ok = editingPayEntry
+        ? await onUpdateCreditPayment({ entryId: editingPayEntry.id, ...payload })
+        : await onPayCreditTransactions(payload);
+      setConfirmPayOpen(false);
+      if (ok) { setEditing(null); resetPayForm(); }
+    } catch (err) {
+      // Bắt mọi lỗi bất ngờ (kể cả lỗi lập trình) để nút KHÔNG kẹt mãi ở "Đang xử lý..." — nếu
+      // không, người dùng sẽ phải tự tải lại trang và không rõ vì sao giao dịch chưa được ghi nhận.
+      alert(`Có lỗi xảy ra khi thanh toán, chưa ghi nhận được: ${err?.message || err}`);
+    } finally {
+      setPaying(false);
+    }
   };
 
   // Hoàn tiền: ghi vào SỔ CÁI thẻ (cashback) — là tiền có trong thẻ: tăng hạn mức khả dụng ngay từ
