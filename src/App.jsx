@@ -923,6 +923,95 @@ function DateInputVN({ value, onChange, min, max, wrapperClassName = "", fieldCl
   );
 }
 
+// Panel xác nhận THANH TOÁN THẺ TÍN DỤNG — thay vì nhồi tất cả thông tin vào 1 đoạn văn cảnh báo
+// (khó đọc khi có nhiều giao dịch), hiển thị như một bảng thông tin: liệt kê từng giao dịch được
+// chọn (số tiền trả đợt này, "Trả hết"/"Một phần" + số còn lại), rồi tới phần tổng kết số tiền.
+function PayConfirmModal({ open, title, items, payDate, payTotal, refundUsed, payTransfer, confirmLabel, paying, insufficientMsg, onConfirm, onCancel, hideAmounts }) {
+  if (!open) return null;
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4"
+      style={{ background: "rgba(32,38,31,0.45)" }}
+      onClick={onCancel}
+    >
+      <div
+        className="rounded-2xl bg-white p-5 w-full max-w-md"
+        style={{ boxShadow: "0 16px 40px rgba(32,38,31,0.25)", maxHeight: "85vh", display: "flex", flexDirection: "column" }}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <h3 className="text-sm font-semibold mb-1 ff-serif" style={{ color: T.ink, fontSize: 16 }}>{title}</h3>
+        <p className="text-xs mb-3" style={{ color: T.muted }}>Chuyển khoản vào ngày {formatDateVN(payDate)}</p>
+
+        <div className="rounded-xl overflow-y-auto mb-3" style={{ border: `1px solid ${T.border}`, maxHeight: 220 }}>
+          {items.map((t, idx) => {
+            const full = t.payAmount >= t.remaining;
+            return (
+              <div
+                key={t.id}
+                className="flex items-center justify-between gap-2 px-3 py-2"
+                style={idx !== items.length - 1 ? { borderBottom: `1px solid ${T.border}` } : {}}
+              >
+                <div className="min-w-0">
+                  <p className="text-sm font-medium truncate" style={{ color: T.ink }}>
+                    {t.category}{t.subcategory ? ` · ${t.subcategory}` : ""}
+                  </p>
+                  <p className="text-[11px]" style={{ color: full ? T.green : T.sage }}>
+                    {full ? "Trả hết" : `Một phần — còn lại ${mfmt(t.remaining - t.payAmount, hideAmounts)}`}
+                  </p>
+                </div>
+                <p className="text-sm font-semibold ff-mono shrink-0" style={{ color: T.ink }}>
+                  {mfmt(t.payAmount, hideAmounts)}
+                </p>
+              </div>
+            );
+          })}
+        </div>
+
+        <div className="rounded-xl p-3 mb-4 space-y-1.5" style={{ background: T.page }}>
+          <div className="flex items-center justify-between text-sm">
+            <span style={{ color: T.muted }}>Tổng {items.length} giao dịch</span>
+            <span className="font-medium ff-mono" style={{ color: T.ink }}>{mfmt(payTotal, hideAmounts)}</span>
+          </div>
+          {refundUsed > 0 && (
+            <div className="flex items-center justify-between text-sm">
+              <span style={{ color: T.muted }}>Trừ hoàn tiền</span>
+              <span className="font-medium ff-mono" style={{ color: T.sage }}>−{mfmt(refundUsed, hideAmounts)}</span>
+            </div>
+          )}
+          <div className="flex items-center justify-between text-sm pt-1" style={{ borderTop: `1px solid ${T.border}` }}>
+            <span className="font-semibold" style={{ color: T.ink }}>Chuyển khoản từ ngân hàng</span>
+            <span className="font-semibold ff-mono" style={{ color: T.ink }}>{mfmt(payTransfer, hideAmounts)}</span>
+          </div>
+        </div>
+
+        {insufficientMsg && (
+          <p className="text-xs mb-3 rounded-lg px-3 py-2" style={{ background: T.rustSoft, color: T.rust }}>{insufficientMsg}</p>
+        )}
+
+        <div className="flex justify-end gap-2">
+          <button
+            type="button"
+            onClick={onCancel}
+            className="rounded-lg border px-3.5 py-2 text-sm font-medium"
+            style={{ borderColor: T.border, color: T.muted, background: T.card }}
+          >
+            Hủy
+          </button>
+          <button
+            type="button"
+            onClick={onConfirm}
+            disabled={paying}
+            className="rounded-lg px-3.5 py-2 text-sm font-medium text-white disabled:opacity-60"
+            style={{ background: T.inkSolid }}
+          >
+            {confirmLabel}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 // Panel xác nhận xoá dùng chung cho cả app — thay cho window.confirm() mặc định của trình
 // duyệt (kiểu hộp thoại "localhost:xxxx says...") bằng một modal đồng bộ giao diện với app.
 function ConfirmModal({ open, title = "Xác nhận xoá", message, confirmLabel = "Xoá", cancelLabel = "Hủy", confirmColor = T.rustSolid, onConfirm, onCancel }) {
@@ -2584,14 +2673,20 @@ function CreditCardTab({
         onCancel={() => setConfirmDeleteLedgerId(null)}
       />
 
-      <ConfirmModal
+      <PayConfirmModal
         open={confirmPayOpen}
         title={editingPayEntry ? "Cập nhật thanh toán" : "Thanh toán thẻ tín dụng"}
-        message={`${editingPayEntry ? "Cập nhật thanh toán" : "Thanh toán"} ${selectedPayable.length} giao dịch, tổng ${mfmt(payTotal, hideAmounts)}${refundUsed > 0 ? `, trừ hoàn tiền ${mfmt(refundUsed, hideAmounts)}` : ""}: chuyển khoản ${mfmt(payTransfer, hideAmounts)} vào ngày ${formatDateVN(payDate)}? Số tiền sẽ được trừ khỏi tài khoản ngân hàng.${partiallyPaidCount > 0 ? ` ${fullyPaidCount > 0 ? `${fullyPaidCount} giao dịch được trả HẾT sẽ chuyển` : "Các giao dịch được trả hết sẽ chuyển"} sang "Chuyển khoản"; còn ${partiallyPaidCount} giao dịch chỉ được trả MỘT PHẦN, phần còn lại vẫn là nợ thẻ tín dụng, chờ thanh toán tiếp.` : ` Các giao dịch này chuyển sang "Chuyển khoản" trong Nhật ký giao dịch.`}`}
+        items={selectedPayable}
+        payDate={payDate}
+        payTotal={payTotal}
+        refundUsed={refundUsed}
+        payTransfer={payTransfer}
         confirmLabel={paying ? "Đang xử lý..." : editingPayEntry ? "Cập nhật" : "Thanh toán"}
-        confirmColor={T.inkSolid}
+        paying={paying}
+        insufficientMsg={insufficientForPay ? `Tài khoản ngân hàng không đủ số dư — hiện chỉ còn ${mfmt(plan.bankAvailable, hideAmounts)}, cần ${mfmt(payTransfer, hideAmounts)}.` : null}
         onConfirm={confirmPay}
         onCancel={() => !paying && setConfirmPayOpen(false)}
+        hideAmounts={hideAmounts}
       />
     </div>
   );
