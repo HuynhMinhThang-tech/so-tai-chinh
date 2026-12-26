@@ -406,8 +406,9 @@ function computeCumulativeUnallocated(transactions, budgets, month, ledger) {
   return cumulativeIncome + refundUsedUpTo(ledger, monthEndCutoff) - spentBeforeThisMonth - currentMonthBudgeted;
 }
 
-// Tính vị trí nhãn % cho biểu đồ pie/donut, có so le để tránh đè chữ lên nhau
-// khi nhiều lát cắt nhỏ nằm sát nhau (ví dụ các lát 4%, 2%, 1% liền kề).
+// Tính vị trí nhãn % cho biểu đồ pie/donut. Nhãn được xếp thành 2 cột thẳng (trái/phải) nằm NGOÀI
+// vòng tròn, cách nhau tối thiểu 1 dòng chữ nên không đè lên nhau hay đè lên biểu đồ, kể cả khi
+// nhiều lát rất nhỏ nằm sát nhau.
 const RADIAN = Math.PI / 180;
 function buildPieLabelPositions(data, cx, cy, outerRadius) {
   const total = data.reduce((s, d) => s + (d.value || 0), 0) || 1;
@@ -416,18 +417,28 @@ function buildPieLabelPositions(data, cx, cy, outerRadius) {
     const midFrac = (acc + d.value / 2) / total;
     acc += d.value;
     const midAngle = 90 - midFrac * 360; // khớp với startAngle=90 / endAngle=-270 (theo chiều kim đồng hồ, bắt đầu từ 12 giờ)
-    const anchorX = cx + outerRadius * Math.cos(-midAngle * RADIAN);
-    const anchorY = cy + outerRadius * Math.sin(-midAngle * RADIAN);
-    const labelRadius = outerRadius + 26;
-    const x = cx + labelRadius * Math.cos(-midAngle * RADIAN);
-    const y = cy + labelRadius * Math.sin(-midAngle * RADIAN);
-    return { ...d, anchorX, anchorY, x, y, side: x >= cx ? "right" : "left" };
+    const cos = Math.cos(-midAngle * RADIAN);
+    const sin = Math.sin(-midAngle * RADIAN);
+    const side = cos >= 0 ? "right" : "left";
+    return {
+      ...d, side,
+      anchorX: cx + outerRadius * cos,
+      anchorY: cy + outerRadius * sin,
+      elbowX: cx + (outerRadius + 10) * cos,
+      elbowY: cy + (outerRadius + 10) * sin,
+      x: cx + (side === "right" ? 1 : -1) * (outerRadius + 30),
+      y: cy + (outerRadius + 14) * sin,
+    };
   });
+  const top = 8;
+  const bottom = cy * 2 - 8; // cy nằm giữa khung biểu đồ
   ["left", "right"].forEach((side) => {
     const group = items.filter((it) => it.side === side).sort((a, b) => a.y - b.y);
-    const minGap = 15;
-    for (let i = 1; i < group.length; i++) {
-      if (group[i].y - group[i - 1].y < minGap) group[i].y = group[i - 1].y + minGap;
+    const gap = Math.min(16, (bottom - top) / Math.max(group.length - 1, 1));
+    // Lượt 1: đẩy xuống cho đủ khoảng cách. Lượt 2: nếu tràn đáy thì đẩy ngược lên.
+    group.forEach((it, i) => { it.y = Math.max(it.y, i ? group[i - 1].y + gap : top); });
+    for (let i = group.length - 1; i >= 0; i--) {
+      group[i].y = Math.min(group[i].y, i === group.length - 1 ? bottom : group[i + 1].y - gap);
     }
   });
   return items;
@@ -1725,14 +1736,14 @@ function OverviewTab({ transactions, month, budgets, categories, hideAmounts, vi
                         const positions = buildPieLabelPositions(byCategory, cx, cy, r);
                         const item = positions[index];
                         if (!item) return null;
-                        const isRight = item.x >= cx;
-                        const bendX = isRight ? item.x - 10 : item.x + 10;
+                        const isRight = item.side === "right";
+                        const bendX = isRight ? item.x - 8 : item.x + 8;
                         return (
                           <g>
                             <polyline
-                              points={`${item.anchorX},${item.anchorY} ${bendX},${item.y} ${item.x},${item.y}`}
+                              points={`${item.anchorX},${item.anchorY} ${item.elbowX},${item.elbowY} ${bendX},${item.y} ${item.x},${item.y}`}
                               fill="none"
-                              stroke={CT.border}
+                              stroke={item.color}
                               strokeWidth={1}
                             />
                             <text
