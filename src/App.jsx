@@ -371,7 +371,17 @@ function budgetAmountOf(t) {
   if (t.paymentMethod !== "credit") return t.amount;
   return Math.min(t.creditPaidAmount || 0, t.amount);
 }
-function computeCumulativeUnallocated(transactions, budgets, month) {
+// Tiền hoàn đã được cấn trừ khi thanh toán thẻ: ngân sách ghi "Đã chi" đủ số quẹt, nhưng tiền thật
+// chuyển đi ít hơn đúng phần này. Phần đó vẫn nằm trong tài khoản nên trả về "Chưa phân bổ" (không
+// vào danh mục nào). Đọc từ ghi chú "(trừ hoàn tiền X đ)" do buildCreditPaymentNote tạo ra.
+function refundUsedUpTo(ledger, cutoffDate) {
+  return (ledger || []).reduce((sum, e) => {
+    if (e.type !== "payment" || e.date > cutoffDate) return sum;
+    const m = (e.note || "").match(/\(trừ hoàn tiền ([\d.,\s]+)đ\)/);
+    return m ? sum + Number(m[1].replace(/\D/g, "")) : sum;
+  }, 0);
+}
+function computeCumulativeUnallocated(transactions, budgets, month, ledger) {
   const monthStart = `${month}-01`;
   const monthEndCutoff = monthEnd(month); // "YYYY-MM-DD" cuối tháng đang xem
 
@@ -393,7 +403,7 @@ function computeCumulativeUnallocated(transactions, budgets, month) {
     (s, v) => s + v,
     0
   );
-  return cumulativeIncome - spentBeforeThisMonth - currentMonthBudgeted;
+  return cumulativeIncome + refundUsedUpTo(ledger, monthEndCutoff) - spentBeforeThisMonth - currentMonthBudgeted;
 }
 
 // Tính vị trí nhãn % cho biểu đồ pie/donut, có so le để tránh đè chữ lên nhau
@@ -5793,8 +5803,8 @@ export default function App() {
   // (Tổng quan, Trực quan dòng tiền, Lập ngân sách) để 3 nơi luôn khớp nhau tuyệt đối.
   // Xem giải thích công thức đầy đủ ở hàm computeCumulativeUnallocated phía đầu file.
   const cumulativeUnallocated = useMemo(
-    () => computeCumulativeUnallocated(transactions, budgets, month),
-    [transactions, budgets, month]
+    () => computeCumulativeUnallocated(transactions, budgets, month, creditLedger),
+    [transactions, budgets, month, creditLedger]
   );
 
   // Số dư còn lại từ CUỐI THÁNG TRƯỚC (carry-over) — dùng để cộng hiển thị vào "Tổng thu nhập
