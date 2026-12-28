@@ -244,7 +244,7 @@ export function WeekdaySpendingCard({ transactions, categories, month, hideAmoun
 }
 
 // ---------- Tab 1: Overview ----------
-export function OverviewTab({ transactions, month, budgets, categories, hideAmounts, viewMode = "web", walletBalances, isActive = true, cumulativeUnallocated, carryOverBalance = 0, theme = "light", creditCardSettings, creditLedger }) {
+export function OverviewTab({ transactions, month, budgets, categories, hideAmounts, viewMode = "web", walletBalances, isActive = true, cumulativeUnallocated, carryOverBalance = 0, theme = "light", creditCardSettings, creditLedger, hasCredit = false }) {
   const mobile = viewMode === "app";
   // Màu thật (không phải var()) cho các thuộc tính SVG của recharts — xem comment ở CHART_HEX.
   const CT = CHART_HEX[theme] || CHART_HEX.light;
@@ -505,7 +505,7 @@ export function OverviewTab({ transactions, month, budgets, categories, hideAmou
           cũ — mỗi thẻ 1 hàng riêng (grid-cols-1) nên không cần và không áp dụng auto-rows-fr.
           8 thẻ KPI xếp 2 dòng x 4 cột — chi tiết đầy đủ về thẻ tín dụng (sổ cái, lịch sử, khả
           năng thanh toán...) vẫn ở tab riêng "Thẻ tín dụng", đây chỉ là 2 ô xem nhanh. */}
-      <div className={`grid gap-3 items-stretch ${mobile ? "grid-cols-1" : "grid-cols-4 auto-rows-fr"}`}>
+      <div className={`grid gap-3 items-stretch ${mobile ? "grid-cols-1" : hasCredit ? "grid-cols-4 auto-rows-fr" : "grid-cols-3 auto-rows-fr"}`}>
         <KpiCard
           icon={TrendingUp}
           label="Tổng thu nhập tháng"
@@ -568,22 +568,26 @@ export function OverviewTab({ transactions, month, budgets, categories, hideAmou
             <KpiCard icon={Landmark} label="Tiền trong tài khoản" value={mfmt(walletBalances.bank, hideAmounts)} accent={walletBalances.bank < 0 ? T.rust : T.green} />
           </>
         )}
-        <KpiCard
-          icon={TrendingUp}
-          label="Phát sinh kỳ này (chưa chốt)"
-          value={mfmt(creditStatus.current.spendThisCycle, hideAmounts)}
-          accent={T.sage}
-          breakdown={[
-            { label: "Chốt sao kê", value: `${formatDateVN(creditStatus.current.closingDate)} (${creditCloseDays <= 0 ? "hôm nay" : `còn ${creditCloseDays} ngày`})` },
-            { label: "Hạn thanh toán (dự kiến)", value: formatDateVN(creditCurrentDueDate) },
-          ]}
-        />
-        <KpiCard
-          icon={CreditCard}
-          label="Hạn mức còn lại"
-          value={creditStatus.current.limit != null ? mfmt(creditStatus.current.available, hideAmounts) : "Không giới hạn"}
-          accent={creditStatus.current.limit != null && creditStatus.current.available < 0 ? T.rust : T.sage}
-        />
+        {hasCredit && (
+          <>
+            <KpiCard
+              icon={TrendingUp}
+              label="Phát sinh kỳ này (chưa chốt)"
+              value={mfmt(creditStatus.current.spendThisCycle, hideAmounts)}
+              accent={T.sage}
+              breakdown={[
+                { label: "Chốt sao kê", value: `${formatDateVN(creditStatus.current.closingDate)} (${creditCloseDays <= 0 ? "hôm nay" : `còn ${creditCloseDays} ngày`})` },
+                { label: "Hạn thanh toán (dự kiến)", value: formatDateVN(creditCurrentDueDate) },
+              ]}
+            />
+            <KpiCard
+              icon={CreditCard}
+              label="Hạn mức còn lại"
+              value={creditStatus.current.limit != null ? mfmt(creditStatus.current.available, hideAmounts) : "Không giới hạn"}
+              accent={creditStatus.current.limit != null && creditStatus.current.available < 0 ? T.rust : T.sage}
+            />
+          </>
+        )}
       </div>
 
       <div className="rounded-2xl bg-white p-4">

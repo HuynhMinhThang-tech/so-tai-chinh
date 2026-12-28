@@ -1,5 +1,5 @@
 import { useState, useCallback, useEffect, useMemo } from "react";
-import { AlertTriangle, Users, MailCheck, Mail, ShieldCheck, Search, X, Loader2, UserCircle2, ShieldOff, Trash2 } from "lucide-react";
+import { AlertTriangle, Users, MailCheck, Mail, ShieldCheck, Search, X, Loader2, UserCircle2, Trash2, CreditCard, ChevronDown } from "lucide-react";
 import { colorFor, T } from "../lib/theme.js";
 import { supabase } from "../lib/supabase.js";
 import { dayLabel, localISODate } from "../lib/date.js";
@@ -42,9 +42,11 @@ export function UserStatCard({ icon: Icon, label, value, accent }) {
   );
 }
 
-export function UsersTab({ currentUserId, viewMode = "web" }) {
+export function UsersTab({ currentUserId, viewMode = "web", onSelfChanged }) {
   const mobile = viewMode === "app";
   const [rows, setRows] = useState([]);
+  const [creditIds, setCreditIds] = useState(new Set()); // ai đang có quyền thẻ tín dụng
+  const [menuId, setMenuId] = useState(null); // dòng đang mở dropdown phân quyền
   const [loading, setLoading] = useState(true);
   const [loadErr, setLoadErr] = useState("");
   const [actionErr, setActionErr] = useState("");
@@ -61,6 +63,9 @@ export function UsersTab({ currentUserId, viewMode = "web" }) {
     const { data, error } = await supabase.rpc("list_all_profiles");
     if (error) { setLoadErr(error.message); setLoading(false); return; }
     setRows(data || []);
+    const credit = await supabase.rpc("list_credit_card_user_ids");
+    if (credit.error) setActionErr(`Chưa đọc được quyền thẻ tín dụng: ${credit.error.message}`);
+    setCreditIds(new Set(credit.data || []));
     setLoading(false);
   }, []);
   useEffect(() => { load(); }, [load]);
@@ -76,6 +81,10 @@ export function UsersTab({ currentUserId, viewMode = "web" }) {
 
   const confirmEmail = (id) => runAction(id, () => supabase.rpc("confirm_user_email", { target_user_id: id }));
   const toggleAdmin = (id, role) => runAction(id, () => supabase.rpc("set_user_role", { target_user_id: id, new_role: role === "admin" ? "user" : "admin" }));
+  const toggleCredit = async (id, has) => {
+    await runAction(id, () => supabase.rpc("set_user_credit_card", { target_user_id: id, enabled: !has }));
+    if (id === currentUserId) onSelfChanged?.();
+  };
   const performDelete = async () => {
     const target = confirmDelete;
     setConfirmDelete(null);
@@ -201,6 +210,7 @@ export function UsersTab({ currentUserId, viewMode = "web" }) {
               const isAdminRow = u.role === "admin";
               const confirmed = !!u.email_confirmed_at;
               const isBusy = busyId === u.id;
+              const hasCreditRow = creditIds.has(u.id);
               return (
                 <div
                   key={u.id}
@@ -227,6 +237,11 @@ export function UsersTab({ currentUserId, viewMode = "web" }) {
                           ) : (
                             <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-1.5 py-0.5 rounded-full" style={{ background: T.page, color: T.muted }}>
                               <UserCircle2 size={10} /> User
+                            </span>
+                          )}
+                          {hasCreditRow && (
+                            <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-1.5 py-0.5 rounded-full" style={{ background: T.sageSoft, color: T.sage }}>
+                              <CreditCard size={10} /> Thẻ tín dụng
                             </span>
                           )}
                         </div>
@@ -268,16 +283,37 @@ export function UsersTab({ currentUserId, viewMode = "web" }) {
                           {isBusy ? <Loader2 size={13} className="animate-spin" /> : <MailCheck size={13} />} Xác nhận email
                         </button>
                       )}
-                      {!isSelf && (
+                      <div
+                        className="relative"
+                        onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setMenuId(null); }}
+                        onKeyDown={(e) => { if (e.key === "Escape") setMenuId(null); }}
+                      >
                         <button
-                          disabled={isBusy} onClick={() => toggleAdmin(u.id, u.role)}
-                          title={isAdminRow ? "Thu hồi quyền admin" : "Cấp quyền admin"}
-                          className="w-8 h-8 rounded-lg border flex items-center justify-center disabled:opacity-40 transition-colors"
+                          type="button" disabled={isBusy}
+                          onClick={(e) => { e.currentTarget.focus(); setMenuId(menuId === u.id ? null : u.id); }}
+                          aria-expanded={menuId === u.id}
+                          className="h-8 rounded-lg border px-2.5 inline-flex items-center gap-1.5 text-xs font-medium disabled:opacity-40"
                           style={{ borderColor: T.border, color: T.ink, background: T.card }}
                         >
-                          {isAdminRow ? <ShieldOff size={14} /> : <ShieldCheck size={14} />}
+                          {isBusy ? <Loader2 size={13} className="animate-spin" /> : <ShieldCheck size={13} />} Phân quyền <ChevronDown size={13} />
                         </button>
-                      )}
+                        {menuId === u.id && (
+                          <div
+                            className={`absolute z-20 mt-1 w-48 rounded-lg p-1 ${mobile ? "left-0" : "right-0"}`}
+                            style={{ background: T.card, border: `1px solid ${T.border}`, boxShadow: "0 8px 24px rgba(32,38,31,0.14)" }}
+                          >
+                            {[
+                              { key: "admin", label: "Admin", checked: isAdminRow, locked: isSelf, onToggle: () => toggleAdmin(u.id, u.role) },
+                              { key: "credit", label: "Thẻ tín dụng", checked: hasCreditRow, locked: false, onToggle: () => toggleCredit(u.id, hasCreditRow) },
+                            ].map((o) => (
+                              <label key={o.key} tabIndex={-1} className={`flex items-center gap-2 px-2.5 py-2 text-xs ${o.locked ? "opacity-40" : "cursor-pointer"}`} style={{ color: T.ink }}>
+                                <input type="checkbox" checked={o.checked} disabled={o.locked || isBusy} onChange={o.onToggle} />
+                                {o.label}
+                              </label>
+                            ))}
+                          </div>
+                        )}
+                      </div>
                       {!isSelf && (
                         <button
                           disabled={isBusy} onClick={() => setConfirmDelete({ id: u.id, email: u.email })}

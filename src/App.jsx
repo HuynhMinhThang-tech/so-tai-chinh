@@ -69,11 +69,14 @@ export default function App() {
   // ---- Profile của chính người đang đăng nhập (để biết có phải admin không) ----
   const [myProfile, setMyProfile] = useState(null);
   const isAdmin = myProfile?.role === "admin";
+  const hasCredit = !!myProfile?.credit_card_enabled; // quyền thẻ tín dụng, admin cấp ở tab Người dùng
   const fetchMyProfile = useCallback(async (uid) => {
     if (!supabase || !uid) { setMyProfile(null); return; }
     const { data, error } = await supabase.from("profiles").select("*").eq("id", uid).single();
     if (!error) setMyProfile(data);
   }, []);
+
+  useEffect(() => { if (!hasCredit && tab === "credit") setTab("overview"); }, [hasCredit, tab]);
 
   // Nếu mốc "đăng nhập lúc" đã lưu quá 24 giờ -> tự đăng xuất, buộc nhập lại thông tin.
   const enforceSessionExpiry = useCallback((sess) => {
@@ -614,7 +617,7 @@ export default function App() {
     { id: "flow", label: "Trực quan dòng tiền", shortLabel: "Dòng tiền", icon: GitBranch },
     { id: "entry", label: "Ghi chép thu chi", shortLabel: "Ghi chép", icon: NotebookPen },
     { id: "budget", label: "Lập ngân sách", shortLabel: "Ngân sách", icon: Target },
-    { id: "credit", label: "Thẻ tín dụng", shortLabel: "Thẻ TD", icon: CreditCard },
+    ...(hasCredit ? [{ id: "credit", label: "Thẻ tín dụng", shortLabel: "Thẻ TD", icon: CreditCard }] : []),
     ...(isAdmin ? [{ id: "users", label: "Người dùng", shortLabel: "Người dùng", icon: Users }] : []),
   ];
   const currentTabLabel = tabs.find((t) => t.id === tab)?.label;
@@ -705,7 +708,7 @@ export default function App() {
           ở tab "Tổng quan" bị khởi tạo lại từ đầu mỗi lần quay lại tab đó, có lúc lỡ nhịp đo và
           hiện bảng xếp hạng dài tràn lan cho tới khi tải lại cả trang mới hết. */}
       <div style={{ display: tab === "overview" ? "block" : "none" }}>
-        <OverviewTab transactions={transactions} month={month} budgets={budgets} categories={categories} hideAmounts={hideAmounts} viewMode={viewMode === "app" ? "app" : "web"} walletBalances={walletBalances} isActive={tab === "overview"} cumulativeUnallocated={cumulativeUnallocated} carryOverBalance={carryOverBalance} theme={theme} creditCardSettings={creditCardSettings} creditLedger={creditLedger} />
+        <OverviewTab transactions={transactions} month={month} budgets={budgets} categories={categories} hideAmounts={hideAmounts} viewMode={viewMode === "app" ? "app" : "web"} walletBalances={walletBalances} isActive={tab === "overview"} cumulativeUnallocated={cumulativeUnallocated} carryOverBalance={carryOverBalance} theme={theme} creditCardSettings={creditCardSettings} creditLedger={creditLedger} hasCredit={hasCredit} />
       </div>
       <div style={{ display: tab === "flow" ? "block" : "none" }}>
         <CashFlowTab transactions={transactions} month={month} budgets={budgets} viewMode={viewMode === "app" ? "app" : "web"} hideAmounts={hideAmounts} cumulativeUnallocated={cumulativeUnallocated} carryOverBalance={carryOverBalance} />
@@ -724,6 +727,7 @@ export default function App() {
       </div>
       <div style={{ display: tab === "entry" ? "block" : "none" }}>
         <EntryTab
+          hasCredit={hasCredit}
           transactions={transactions} month={month} categories={categories} budgets={budgets}
           viewMode={viewMode === "app" ? "app" : "web"} hideAmounts={hideAmounts}
           onAddTransaction={addTransaction} onUpdateTransaction={updateTransaction} onDeleteTransaction={deleteTransaction}
@@ -734,26 +738,28 @@ export default function App() {
           creditCardSettings={creditCardSettings} creditLedger={creditLedger}
         />
       </div>
-      <div style={{ display: tab === "credit" ? "block" : "none" }}>
-        <CreditCardTab
-          transactions={transactions}
-          creditCardSettings={creditCardSettings}
-          onUpsertCreditCardSettings={upsertCreditCardSettings}
-          creditLedger={creditLedger}
-          onAddCreditLedgerEntry={addCreditLedgerEntry}
-          onDeleteCreditLedgerEntry={deleteCreditLedgerEntry}
-          onPayCreditTransactions={payCreditTransactions}
-          onUpdateCreditPayment={updateCreditPayment}
-          onUpdateCreditLedgerEntry={updateCreditLedgerEntry}
-          walletBalances={walletBalances}
-          hideAmounts={hideAmounts}
-          month={month}
-          viewMode={viewMode === "app" ? "app" : "web"}
-        />
-      </div>
+      {hasCredit && (
+        <div style={{ display: tab === "credit" ? "block" : "none" }}>
+          <CreditCardTab
+            transactions={transactions}
+            creditCardSettings={creditCardSettings}
+            onUpsertCreditCardSettings={upsertCreditCardSettings}
+            creditLedger={creditLedger}
+            onAddCreditLedgerEntry={addCreditLedgerEntry}
+            onDeleteCreditLedgerEntry={deleteCreditLedgerEntry}
+            onPayCreditTransactions={payCreditTransactions}
+            onUpdateCreditPayment={updateCreditPayment}
+            onUpdateCreditLedgerEntry={updateCreditLedgerEntry}
+            walletBalances={walletBalances}
+            hideAmounts={hideAmounts}
+            month={month}
+            viewMode={viewMode === "app" ? "app" : "web"}
+          />
+        </div>
+      )}
       {isAdmin && (
         <div style={{ display: tab === "users" ? "block" : "none" }}>
-          <UsersTab currentUserId={session.user.id} viewMode={viewMode === "app" ? "app" : "web"} />
+          <UsersTab currentUserId={session.user.id} onSelfChanged={() => fetchMyProfile(session.user.id)} viewMode={viewMode === "app" ? "app" : "web"} />
         </div>
       )}
     </>

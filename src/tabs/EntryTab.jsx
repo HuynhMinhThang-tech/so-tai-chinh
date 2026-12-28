@@ -13,7 +13,7 @@ export function EntryTab({
   onAddTransaction, onUpdateTransaction, onDeleteTransaction, onAddIncomeCategory, onAddSubcategory,
   onDeleteCategory, onDeleteSubcategory,
   walletBalances, walletTransfers, onAddWalletTransfer, onDeleteWalletTransfer,
-  creditCardSettings, creditLedger,
+  creditCardSettings, creditLedger, hasCredit = false,
 }) {
   const mobile = viewMode === "app";
   const emptyForm = { type: "expense", category: "", subcategory: "", amount: "", date: todayISO(), paymentMethod: "bank" };
@@ -149,6 +149,7 @@ export function EntryTab({
     setAddingNewSub(false); setNewSubName("");
   };
   const startEdit = (t) => {
+    if (t.paymentMethod === "credit" && !hasCredit) { alert("Đây là giao dịch thẻ tín dụng. Cần được cấp quyền thẻ tín dụng để sửa."); return; }
     setEditingId(t.id);
     setForm({ type: t.type, category: t.category, subcategory: t.subcategory, amount: String(t.amount), date: t.date, paymentMethod: t.paymentMethod });
     setAddingNewCategory(false); setNewCategoryName("");
@@ -274,7 +275,7 @@ export function EntryTab({
               { key: "cash", label: "Tiền mặt", icon: Banknote },
               // Thẻ tín dụng chỉ có nghĩa khi CHI tiêu — quẹt thẻ để "nhận thu nhập" là vô lý,
               // nên ẩn hẳn lựa chọn này khi đang ghi khoản thu (xem auto-reset ở nút Thu/Chi).
-              ...(form.type === "expense" ? [{ key: "credit", label: "Thẻ tín dụng", icon: CreditCard }] : []),
+              ...(hasCredit && form.type === "expense" ? [{ key: "credit", label: "Thẻ tín dụng", icon: CreditCard }] : []),
             ].map((opt) => {
               const Icon = opt.icon;
               const active = form.paymentMethod === opt.key;
