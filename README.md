@@ -18,7 +18,10 @@ so-tai-chinh/
 └── src/
     ├── main.jsx
     ├── index.css
-    └── App.jsx                ← toàn bộ giao diện + logic app
+    ├── App.jsx                ← tải/lưu dữ liệu và ghép các tab
+    ├── tabs/                  ← mỗi tab 1 file (Tổng quan, Thẻ tín dụng, Ngân sách...)
+    ├── components/            ← phần giao diện dùng chung, đăng nhập, sidebar
+    └── lib/                   ← công thức (credit, budget), Supabase, định dạng, ngày tháng
 ```
 
 ## Bước 1 — Tạo bảng trong Supabase
